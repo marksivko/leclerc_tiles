@@ -80,6 +80,7 @@
   const GREAT_WINDOW_MS = 120;
 
   let layout = {
+    left: 0,
     width: 480,
     height: 680,
     hitLineY: 560,
@@ -101,7 +102,7 @@
     document.body.classList.toggle("is-touch", isTouch);
 
     const container = canvas.parentElement;
-    const rect = container ? container.getBoundingClientRect() : { width: 480, height: 680 };
+    const rect = container ? container.getBoundingClientRect() : { left: 0, width: 480, height: 680 };
     const cssW = Math.max(240, Math.round(rect.width || 480));
     const cssH = Math.max(360, Math.round(rect.height || 680));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -120,6 +121,7 @@
     const fallSpeed = hitLineY / FALL_TIME_SECONDS;
 
     layout = {
+      left: rect.left || 0,
       width: cssW,
       height: cssH,
       hitLineY,
@@ -154,7 +156,39 @@
   const currentSongBadgeEl = document.getElementById("current-song-badge");
 
   const canvas = document.getElementById("game-canvas");
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { alpha: false });
+
+  // Pre-rendered judgment text bitmaps so iOS Safari never parses ctx.font / fillText during gameplay
+  const judgmentSprites = new Map();
+  function getJudgmentSprite(text, color) {
+    const key = `${text}|${color}`;
+    if (judgmentSprites.has(key)) return judgmentSprites.get(key);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const spriteW = 140;
+    const spriteH = 26;
+    const off = document.createElement("canvas");
+    off.width = spriteW * dpr;
+    off.height = spriteH * dpr;
+    const octx = off.getContext("2d");
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    octx.font = "600 15px -apple-system, system-ui, 'Segoe UI', sans-serif";
+    octx.textAlign = "center";
+    octx.textBaseline = "middle";
+    octx.fillStyle = color;
+    octx.fillText(text, spriteW / 2, spriteH / 2);
+    const entry = { canvas: off, width: spriteW, height: spriteH };
+    judgmentSprites.set(key, entry);
+    return entry;
+  }
+
+  // Warm up judgment sprites once on startup
+  [
+    ["Идеально", "#ffffff"],
+    ["Отлично", "#d4d4d4"],
+    ["Хорошо", "#a3a3a3"],
+    ["Удерживайте", "#d4d4d4"],
+    ["Ошибка", "#ef4444"],
+  ].forEach(([label, color]) => getJudgmentSprite(label, color));
   const progressValueEl = document.getElementById("progress-value");
   const progressBarEl = document.getElementById("progress-bar");
 
@@ -616,6 +650,7 @@
   }
 
   function updateHud() {
+    if (state.phase === "playing") return;
     progressValueEl.textContent = `${state.hitsCount} / ${state.totalNotes}`;
     const pct = state.totalNotes > 0 ? Math.round((state.resolvedCount / state.totalNotes) * 100) : 0;
     progressBarEl.style.width = `${pct}%`;
@@ -1207,15 +1242,20 @@
       }
     }
 
-    // 6. Floating hit judgments
-    for (const j of state.judgments) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, j.alpha);
-      ctx.font = "600 15px 'Segoe UI', system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillStyle = j.color;
-      ctx.fillText(j.text, j.x, j.y);
-      ctx.restore();
+    // 6. Floating hit judgments (drawn from pre-rendered sprites for zero text-rasterization lag on iOS)
+    if (state.judgments.length > 0) {
+      for (const j of state.judgments) {
+        const sprite = getJudgmentSprite(j.text, j.color);
+        ctx.globalAlpha = Math.max(0, j.alpha);
+        ctx.drawImage(
+          sprite.canvas,
+          j.x - sprite.width / 2,
+          j.y - sprite.height / 2,
+          sprite.width,
+          sprite.height
+        );
+      }
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -1661,9 +1701,8 @@
   canvas.addEventListener("pointerdown", (event) => {
     if (state.phase !== "playing") return;
     event.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const relX = event.clientX - rect.left;
-    const lane = Math.max(0, Math.min(LANE_COUNT - 1, Math.floor((relX / rect.width) * LANE_COUNT)));
+    const relX = event.clientX - layout.left;
+    const lane = Math.max(0, Math.min(LANE_COUNT - 1, Math.floor((relX / layout.width) * LANE_COUNT)));
     state.pointerLaneById.set(event.pointerId, lane);
     syncLanePressedState(lane);
     handleLanePress(lane);
