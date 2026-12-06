@@ -143,6 +143,13 @@
           <label for="editor-song-name">Название песни</label>
           <input id="editor-song-name" type="text" maxlength="48" placeholder="Например: Мой ритм" />
         </div>
+        <div class="editor-field editor-field-compact">
+          <label for="editor-lane-mode">Режим нот в игре</label>
+          <select id="editor-lane-mode">
+            <option value="fixed">Записанные (4 клавиши)</option>
+            <option value="random">Случайные дорожки</option>
+          </select>
+        </div>
         <div class="editor-top-actions">
           <button id="editor-save-btn" class="btn btn-secondary" type="button">Сохранить</button>
           <button id="editor-save-play-btn" class="btn btn-primary btn-auto" type="button">Сохранить и играть</button>
@@ -218,9 +225,9 @@
       <div class="editor-panel">
         <div class="editor-section-header">
           <div>
-            <h3>Живая запись ритма (одной кнопкой)</h3>
-            <p class="editor-hint">
-              Поставьте курсор в нужное место, нажмите «Начать запись», затем нажимайте и удерживайте <strong>Space</strong> или кнопку ниже. При перезаписи удаляются только старые ноты внутри записанного отрезка.
+            <h3>Живая запись нот (4 клавиши)</h3>
+            <p class="editor-hint" id="record-keys-hint">
+              Поставьте курсор в нужное место, нажмите «Начать запись», затем нажимайте и удерживайте клавиши <strong>F</strong>, <strong>G</strong>, <strong>H</strong>, <strong>J</strong> или кнопки ниже. При перезаписи удаляются только старые ноты внутри записанного отрезка.
             </p>
           </div>
           <div class="record-status" id="record-status">Готово · Ноты: 0</div>
@@ -230,22 +237,26 @@
           <button id="record-toggle-btn" class="btn btn-secondary" type="button">
             Начать запись
           </button>
-          <button id="record-pad-btn" class="btn btn-record-pad" type="button" disabled>
-            Нажимайте / удерживайте (Space)
-          </button>
           <label class="checkbox-label">
             <input type="checkbox" id="record-metronome-cb" checked />
             Звук метронома при записи
           </label>
+        </div>
+
+        <div class="record-pads-grid" id="record-pads-grid">
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="0" disabled>1 · F</button>
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="1" disabled>2 · G</button>
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="2" disabled>3 · H</button>
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="3" disabled>4 · J</button>
         </div>
       </div>
 
       <div class="editor-panel">
         <div class="editor-section-header">
           <div>
-            <h3>Таймлайн ритма</h3>
+            <h3>Таймлайн нот (4 дорожки)</h3>
             <p class="editor-hint">
-              Выделяйте несколько нот рамкой на дорожке или через <strong>Shift/Ctrl + клик</strong> (<strong>Ctrl+A</strong> — все), перетаскивайте вместе, тяните края для длины. <strong>Ctrl+Z</strong> — отмена. Двойной клик — добавить ноту.
+              Перетаскивайте ноты по времени и между 4 дорожками, выделяйте рамкой или через <strong>Shift/Ctrl + клик</strong> (<strong>Ctrl+A</strong> — все), тяните края для длины. <strong>Ctrl+Z</strong> — отмена. Двойной клик на дорожке — добавить ноту.
             </p>
           </div>
           <div class="timeline-toolbar">
@@ -286,7 +297,7 @@
         </div>
 
         <div class="timeline-canvas-wrap">
-          <canvas id="editor-canvas" width="880" height="160"></canvas>
+          <canvas id="editor-canvas" width="880" height="236"></canvas>
         </div>
 
         <div class="timeline-scroll-row">
@@ -302,6 +313,15 @@
         </div>
 
         <div class="note-inspector" id="note-inspector">
+          <div class="inspector-field">
+            <label for="note-lane-select">Клавиша / линия</label>
+            <select id="note-lane-select" disabled>
+              <option value="0">1 · F</option>
+              <option value="1">2 · G</option>
+              <option value="2">3 · H</option>
+              <option value="3">4 · J</option>
+            </select>
+          </div>
           <div class="inspector-field">
             <label for="note-start-input">Нажатие (мс)</label>
             <input id="note-start-input" type="number" min="0" step="10" disabled />

@@ -506,7 +506,11 @@ body.is-touch #modal-key-hints {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  flex: 1 1 240px;
+  flex: 1 1 220px;
+}
+
+.editor-field-compact {
+  flex: 0 1 220px;
 }
 
 .editor-field label,
@@ -518,7 +522,9 @@ body.is-touch #modal-key-hints {
 }
 
 .editor-field input,
+.editor-field select,
 .inspector-field input,
+.inspector-field select,
 .timeline-snap-group select {
   background: #000000;
   border: 1px solid var(--border-strong);
@@ -530,9 +536,15 @@ body.is-touch #modal-key-hints {
 }
 
 .editor-field input:focus,
+.editor-field select:focus,
 .inspector-field input:focus,
+.inspector-field select:focus,
 .timeline-snap-group select:focus {
   border-color: #ffffff;
+}
+
+.inspector-field select:disabled {
+  opacity: 0.4;
 }
 
 .editor-top-actions {
@@ -605,6 +617,21 @@ body.is-touch #modal-key-hints {
   border: 1px solid var(--border-strong);
   background: #000000;
   color: #ffffff;
+}
+
+.record-pads-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.btn-record-pad-lane {
+  flex: none;
+  padding: 14px 8px;
+  text-align: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .btn-record-pad.active {
@@ -706,7 +733,7 @@ body.is-touch #modal-key-hints {
 #editor-canvas {
   display: block;
   width: 100%;
-  height: 160px;
+  height: 236px;
   cursor: default;
 }
 
@@ -725,7 +752,7 @@ body.is-touch #modal-key-hints {
 
 .note-inspector {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   align-items: end;
 }

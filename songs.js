@@ -147,6 +147,14 @@
       .sort((a, b) => a - b);
   }
 
+  function normalizeLaneMode(mode, notes) {
+    if (mode === "random" || mode === "fixed") return mode;
+    if (Array.isArray(notes) && notes.some((n) => n && Number.isInteger(Number(n.lane)))) {
+      return "fixed";
+    }
+    return "random";
+  }
+
   function loadCustomSongs() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -155,16 +163,20 @@
       if (!Array.isArray(parsed)) return [];
       return parsed
         .filter((song) => song && typeof song.id === "string" && Array.isArray(song.notes))
-        .map((song) => ({
-          id: song.id,
-          name: String(song.name || "Без названия"),
-          updatedAt: Number(song.updatedAt) || Date.now(),
-          notes: normalizeNotes(song.notes),
-          bpmBeats: normalizeBpmBeats(song.bpmBeats),
-          hasAudio: Boolean(song.hasAudio),
-          audioFileName: song.audioFileName ? String(song.audioFileName) : null,
-          audioDurationMs: Math.max(0, Math.round(Number(song.audioDurationMs) || 0)),
-        }));
+        .map((song) => {
+          const notes = normalizeNotes(song.notes);
+          return {
+            id: song.id,
+            name: String(song.name || "Без названия"),
+            updatedAt: Number(song.updatedAt) || Date.now(),
+            notes,
+            laneMode: normalizeLaneMode(song.laneMode, notes),
+            bpmBeats: normalizeBpmBeats(song.bpmBeats),
+            hasAudio: Boolean(song.hasAudio),
+            audioFileName: song.audioFileName ? String(song.audioFileName) : null,
+            audioDurationMs: Math.max(0, Math.round(Number(song.audioDurationMs) || 0)),
+          };
+        });
     } catch {
       return [];
     }
@@ -179,20 +191,38 @@
       .map((n) => {
         const startMs = Math.max(0, Math.round(Number(n.startMs) || 0));
         const durationMs = Math.max(60, Math.round(Number(n.durationMs) || 120));
-        return { startMs, durationMs };
+        const rawLane = n.lane;
+        const parsedLane = Number(rawLane);
+        const hasValidLane =
+          rawLane !== null &&
+          rawLane !== undefined &&
+          rawLane !== "" &&
+          Number.isInteger(parsedLane) &&
+          parsedLane >= 0 &&
+          parsedLane < 4;
+        return hasValidLane
+          ? { startMs, durationMs, lane: parsedLane }
+          : { startMs, durationMs };
       })
-      .sort((a, b) => a.startMs - b.startMs);
+      .sort((a, b) => a.startMs - b.startMs || (a.lane ?? 0) - (b.lane ?? 0));
   }
 
   function upsertCustomSong(song) {
     const songs = loadCustomSongs();
     const existing = song.id ? songs.find((s) => s.id === song.id) : null;
+    const notes = normalizeNotes(song.notes || []);
 
     const normalized = {
       id: song.id || `song_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       name: (song.name || "").trim() || "Новая песня",
       updatedAt: Date.now(),
-      notes: normalizeNotes(song.notes || []),
+      notes,
+      laneMode:
+        song.laneMode !== undefined
+          ? normalizeLaneMode(song.laneMode, notes)
+          : existing
+            ? normalizeLaneMode(existing.laneMode, notes)
+            : normalizeLaneMode(undefined, notes),
       bpmBeats:
         song.bpmBeats !== undefined
           ? normalizeBpmBeats(song.bpmBeats)
@@ -291,6 +321,7 @@
         name: song.name,
         updatedAt: song.updatedAt,
         notes: normalizeNotes(song.notes),
+        laneMode: normalizeLaneMode(song.laneMode, song.notes),
         bpmBeats: normalizeBpmBeats(song.bpmBeats),
         hasAudio: Boolean(audioDataUrl),
         audioFileName: audioDataUrl ? song.audioFileName : null,
@@ -337,6 +368,7 @@
         id: item.id || undefined,
         name: item.name || "Импортированная песня",
         notes: item.notes,
+        laneMode: item.laneMode,
         bpmBeats: item.bpmBeats || [],
         hasAudio,
         audioFileName: hasAudio ? item.audioFileName || "audio" : null,

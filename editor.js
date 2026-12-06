@@ -1,17 +1,30 @@
 (() => {
   "use strict";
 
+  const LANE_COUNT = 4;
   const CANVAS_WIDTH = 880;
-  const CANVAS_HEIGHT = 160;
+  const CANVAS_HEIGHT = 236;
+  const LANE_LABEL_WIDTH = 44;
+  const TIMELINE_WIDTH = CANVAS_WIDTH - LANE_LABEL_WIDTH;
   const RULER_HEIGHT = 28;
-  const TRACK_TOP = 38;
-  const TRACK_BOTTOM = 136;
+  const TRACK_TOP = 34;
+  const LANE_ROW_HEIGHT = 46;
+  const TRACK_BOTTOM = TRACK_TOP + LANE_COUNT * LANE_ROW_HEIGHT;
   const TRACK_HEIGHT = TRACK_BOTTOM - TRACK_TOP;
   const EDGE_GRIP_PX = 7;
   const MIN_DURATION_MS = 60;
+  const DEFAULT_LANE_KEYS = [
+    { code: "KeyF", label: "F" },
+    { code: "KeyG", label: "G" },
+    { code: "KeyH", label: "H" },
+    { code: "KeyJ", label: "J" },
+  ];
+  const LANE_TONE_HZ = [261.63, 329.63, 392.0, 523.25];
+  const LANE_PREVIEW_HZ = [329.63, 392.0, 440.0, 523.25];
 
   // DOM
   const songNameInput = document.getElementById("editor-song-name");
+  const laneModeSelect = document.getElementById("editor-lane-mode");
   const saveBtn = document.getElementById("editor-save-btn");
   const savePlayBtn = document.getElementById("editor-save-play-btn");
   const backBtn = document.getElementById("editor-back-btn");
@@ -35,7 +48,8 @@
 
   // Note recording DOM
   const recordToggleBtn = document.getElementById("record-toggle-btn");
-  const recordPadBtn = document.getElementById("record-pad-btn");
+  const recordKeysHintEl = document.getElementById("record-keys-hint");
+  const recordPadBtns = Array.from(document.querySelectorAll(".btn-record-pad-lane"));
   const recordMetronomeCb = document.getElementById("record-metronome-cb");
   const recordStatusEl = document.getElementById("record-status");
 
@@ -57,6 +71,7 @@
 
   // Note inspector DOM
   const selectedInfoEl = document.getElementById("selected-note-info");
+  const noteLaneSelect = document.getElementById("note-lane-select");
   const noteStartInput = document.getElementById("note-start-input");
   const noteEndInput = document.getElementById("note-end-input");
   const noteDurationInput = document.getElementById("note-duration-input");
@@ -65,7 +80,8 @@
   const editorState = {
     isOpen: false,
     songId: null,
-    notes: [], // Array of { uid, startMs, durationMs } — rhythm only
+    laneMode: "fixed", // "fixed" | "random"
+    notes: [], // Array of { uid, lane, startMs, durationMs }
     bpmBeats: [], // Array of { uid, timeMs } — first beat of each measure, zero length
     nextUid: 1,
     selectedNoteUids: new Set(),
@@ -98,13 +114,14 @@
     bpmBeatFlashes: new Map(), // uid -> 0..1
     lastTickPerfMs: 0,
 
-    // Live 1-button note recording (punch-in capable)
+    // Live 4-key note recording (polyphonic, punch-in capable)
     recordPhase: "idle", // "idle" | "armed" | "recording"
     recOriginPerfMs: 0,
     recOffsetMs: 0,
-    recActiveNote: null,
+    recActiveNotes: [null, null, null, null],
     recSessionNoteUids: new Set(),
-    recVoice: null,
+    recVoices: [null, null, null, null],
+    recPointerLaneById: new Map(),
     lastMetronomeScanMs: -1,
 
     // Preview playback
@@ -121,8 +138,59 @@
       onSaveAndPlay: null,
       onBack: null,
       isSoundEnabled: () => true,
+      getLaneKeys: () => DEFAULT_LANE_KEYS,
     },
   };
+
+  function getLaneKeys() {
+    const keys =
+      editorState.callbacks && typeof editorState.callbacks.getLaneKeys === "function"
+        ? editorState.callbacks.getLaneKeys()
+        : null;
+    if (Array.isArray(keys) && keys.length === LANE_COUNT) {
+      return keys;
+    }
+    return DEFAULT_LANE_KEYS;
+  }
+
+  function escapeHtmlText(text) {
+    return String(text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  function syncEditorKeyLabels() {
+    const keys = getLaneKeys();
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const label = keys[i] ? keys[i].label : String(i + 1);
+      if (recordPadBtns[i]) {
+        recordPadBtns[i].textContent = `${i + 1} · ${label}`;
+      }
+      if (noteLaneSelect && noteLaneSelect.options[i]) {
+        noteLaneSelect.options[i].textContent = `${i + 1} · ${label}`;
+      }
+    }
+    if (recordKeysHintEl) {
+      const strongKeys = keys.map((k) => `<strong>${escapeHtmlText(k.label)}</strong>`).join(", ");
+      recordKeysHintEl.innerHTML = `Поставьте курсор в нужное место, нажмите «Начать запись», затем нажимайте и удерживайте клавиши ${strongKeys} или кнопки ниже. Можно зажимать несколько клавиш одновременно. При перезаписи удаляются только старые ноты внутри записанного отрезка.`;
+    }
+  }
+
+  function laneRect(lane) {
+    const clamped = Math.max(0, Math.min(LANE_COUNT - 1, lane | 0));
+    const rowTop = TRACK_TOP + clamped * LANE_ROW_HEIGHT;
+    return {
+      rowTop,
+      rowHeight: LANE_ROW_HEIGHT,
+      noteY: rowTop + 7,
+      noteH: LANE_ROW_HEIGHT - 14,
+    };
+  }
+
+  function yToLane(y) {
+    return Math.max(0, Math.min(LANE_COUNT - 1, Math.floor((y - TRACK_TOP) / LANE_ROW_HEIGHT)));
+  }
 
   function clearEditorAudioElement() {
     editorState.audioElement.pause();
@@ -218,14 +286,14 @@
     osc.stop(now + 0.045);
   }
 
-  function startNeutralTone() {
+  function startNeutralTone(lane = 0) {
     const ac = ensureAudioContext();
     if (!ac) return null;
     const now = ac.currentTime;
     const osc = ac.createOscillator();
     const gain = ac.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.setValueAtTime(LANE_TONE_HZ[lane] || 261.63, now);
     gain.gain.setValueAtTime(0.001, now);
     gain.gain.linearRampToValueAtTime(0.16, now + 0.01);
     osc.connect(gain);
@@ -248,12 +316,22 @@
     }
   }
 
+  function stopAllRecVoices() {
+    for (let i = 0; i < LANE_COUNT; i++) {
+      if (editorState.recVoices[i]) {
+        stopNeutralTone(editorState.recVoices[i]);
+        editorState.recVoices[i] = null;
+      }
+    }
+  }
+
   // Distinct crisp note sound for timeline preview (clearly different from 1150 Hz metronome click)
-  function playPreviewNoteSound(durationMs) {
+  function playPreviewNoteSound(durationMs, lane = 0) {
     const ac = ensureAudioContext();
     if (!ac) return;
     const durSec = Math.max(0.075, Math.min(1.6, durationMs / 1000));
     const now = ac.currentTime;
+    const baseFreq = LANE_PREVIEW_HZ[lane] || 440;
 
     // Snappy percussive pluck + clean mid-tone sustain so note onset is unmistakable over music
     const osc = ac.createOscillator();
@@ -262,10 +340,10 @@
     const harmGain = ac.createGain();
 
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(440, now);
+    osc.frequency.setValueAtTime(baseFreq, now);
 
     harm.type = "sine";
-    harm.frequency.setValueAtTime(880, now);
+    harm.frequency.setValueAtTime(baseFreq * 2, now);
     harmGain.gain.setValueAtTime(0.14, now);
     harmGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
 
@@ -289,8 +367,9 @@
   }
 
   function makeEditorNotes(rawNotes) {
-    return window.PianoSongs.normalizeNotes(rawNotes || []).map((n) => ({
+    return window.PianoSongs.normalizeNotes(rawNotes || []).map((n, idx) => ({
       uid: editorState.nextUid++,
+      lane: typeof n.lane === "number" && n.lane >= 0 && n.lane < LANE_COUNT ? n.lane : idx % LANE_COUNT,
       startMs: n.startMs,
       durationMs: n.durationMs,
     }));
@@ -304,7 +383,7 @@
   }
 
   function sortNotes() {
-    editorState.notes.sort((a, b) => a.startMs - b.startMs);
+    editorState.notes.sort((a, b) => a.startMs - b.startMs || a.lane - b.lane);
   }
 
   function sortBpmBeats() {
@@ -332,6 +411,7 @@
     return {
       notes: editorState.notes.map((n) => ({
         uid: n.uid,
+        lane: n.lane,
         startMs: n.startMs,
         durationMs: n.durationMs,
       })),
@@ -367,6 +447,7 @@
     const snap = editorState.undoStack.pop();
     editorState.notes = snap.notes.map((n) => ({
       uid: n.uid,
+      lane: typeof n.lane === "number" ? n.lane : 0,
       startMs: n.startMs,
       durationMs: n.durationMs,
     }));
@@ -448,14 +529,16 @@
     for (const b of editorState.bpmBeats) {
       maxEnd = Math.max(maxEnd, b.timeMs + 2500);
     }
-    if (editorState.recActiveNote) {
-      maxEnd = Math.max(maxEnd, editorState.recActiveNote.currentMs + 2500);
+    for (const active of editorState.recActiveNotes) {
+      if (active) {
+        maxEnd = Math.max(maxEnd, active.currentMs + 2500);
+      }
     }
     return maxEnd;
   }
 
   function updateScrollBounds() {
-    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
     const maxScroll = Math.max(0, Math.round(getTimelineMaxMs() - visibleMs));
     scrollRange.max = String(maxScroll);
     if (editorState.scrollMs > maxScroll) {
@@ -465,11 +548,11 @@
   }
 
   function msToX(ms) {
-    return ((ms - editorState.scrollMs) / 1000) * editorState.pxPerSec;
+    return LANE_LABEL_WIDTH + ((ms - editorState.scrollMs) / 1000) * editorState.pxPerSec;
   }
 
   function xToMs(x) {
-    return editorState.scrollMs + (x / editorState.pxPerSec) * 1000;
+    return editorState.scrollMs + ((x - LANE_LABEL_WIDTH) / editorState.pxPerSec) * 1000;
   }
 
   function getCurrentRecordingMs(nowPerf = performance.now()) {
@@ -492,7 +575,7 @@
     bpmCursorInput.value = String(clamped);
 
     if (ensureVisible) {
-      const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+      const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
       if (clamped < editorState.scrollMs || clamped > editorState.scrollMs + visibleMs * 0.9) {
         editorState.scrollMs = Math.max(0, clamped - visibleMs * 0.2);
         updateScrollBounds();
@@ -573,8 +656,10 @@
   function syncInspector() {
     const selectedCount = editorState.selectedNoteUids.size;
     const note = getSelectedNote();
+    const keys = getLaneKeys();
     if (selectedCount === 0) {
       selectedInfoEl.textContent = "Кликните по ноте или выделите несколько нот рамкой на таймлайне";
+      noteLaneSelect.disabled = true;
       noteStartInput.value = "";
       noteEndInput.value = "";
       noteDurationInput.value = "";
@@ -584,7 +669,11 @@
       deleteNoteBtn.disabled = true;
       deleteNoteBtn.textContent = "Удалить ноту";
     } else if (selectedCount > 1) {
-      selectedInfoEl.textContent = `Выбрано нот: ${selectedCount} — перетаскивайте их вместе на таймлайне`;
+      selectedInfoEl.textContent = `Выбрано нот: ${selectedCount} — перетаскивайте их вместе по времени и дорожкам`;
+      const selectedNotes = editorState.notes.filter((n) => editorState.selectedNoteUids.has(n.uid));
+      const firstLane = selectedNotes[0] ? selectedNotes[0].lane : 0;
+      noteLaneSelect.disabled = false;
+      noteLaneSelect.value = String(firstLane);
       noteStartInput.value = "";
       noteEndInput.value = "";
       noteDurationInput.value = "";
@@ -595,7 +684,10 @@
       deleteNoteBtn.textContent = `Удалить ноты (${selectedCount})`;
     } else if (note) {
       const idx = editorState.notes.indexOf(note) + 1;
-      selectedInfoEl.textContent = `Нота №${idx} из ${editorState.notes.length}`;
+      const keyLabel = keys[note.lane] ? keys[note.lane].label : String(note.lane + 1);
+      selectedInfoEl.textContent = `Нота №${idx} из ${editorState.notes.length} · линия ${note.lane + 1} (${keyLabel})`;
+      noteLaneSelect.disabled = false;
+      noteLaneSelect.value = String(note.lane);
       noteStartInput.disabled = false;
       noteEndInput.disabled = false;
       noteDurationInput.disabled = false;
@@ -680,7 +772,7 @@
     editorState.bpmSessionBeatUids = new Set();
 
     // Ensure timeline view shows the punch-in cursor
-    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
     if (startMs < editorState.scrollMs || startMs > editorState.scrollMs + visibleMs * 0.8) {
       editorState.scrollMs = Math.max(0, startMs - visibleMs * 0.2);
     }
@@ -761,7 +853,7 @@
     bpmRecordPadBtn.classList.remove("active");
   }
 
-  // Note Recording (supports punch-in from cursorMs, overwriting only notes inside the recorded span)
+  // Note Recording (4-key polyphonic, supports punch-in from cursorMs, overwriting only notes inside the recorded span)
   function startRecording() {
     stopPreview();
     stopBpmRecording();
@@ -772,18 +864,22 @@
 
     const startMs = editorState.cursorMs;
     pushUndoSnapshot();
-    editorState.recActiveNote = null;
+    editorState.recActiveNotes = [null, null, null, null];
+    editorState.recPointerLaneById.clear();
     editorState.recOffsetMs = startMs;
     editorState.recSessionNoteUids = new Set();
 
-    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
     if (startMs < editorState.scrollMs || startMs > editorState.scrollMs + visibleMs * 0.8) {
       editorState.scrollMs = Math.max(0, startMs - visibleMs * 0.2);
     }
 
     recordToggleBtn.textContent = "Стоп запись";
     recordToggleBtn.classList.add("btn-recording-on");
-    recordPadBtn.disabled = false;
+    for (const btn of recordPadBtns) {
+      btn.disabled = false;
+      btn.classList.remove("active");
+    }
 
     const canPlayAudio =
       Boolean(editorState.audioObjectUrl) &&
@@ -809,12 +905,14 @@
     updateScrollBounds();
   }
 
-  function commitActiveRecordedNote(releaseMs) {
-    if (!editorState.recActiveNote) return;
-    const startMs = Math.max(0, Math.round(editorState.recActiveNote.startMs));
+  function commitActiveRecordedNote(lane, releaseMs) {
+    const active = editorState.recActiveNotes[lane];
+    if (!active) return;
+    const startMs = Math.max(0, Math.round(active.startMs));
     const durationMs = Math.max(MIN_DURATION_MS, Math.round(releaseMs - startMs));
     const note = {
       uid: editorState.nextUid++,
+      lane,
       startMs,
       durationMs,
     };
@@ -823,10 +921,14 @@
     sortNotes();
     setSingleSelectedNote(note.uid);
     editorState.lastSelectedKind = "note";
-    editorState.recActiveNote = null;
-    stopNeutralTone(editorState.recVoice);
-    editorState.recVoice = null;
-    recordPadBtn.classList.remove("active");
+    editorState.recActiveNotes[lane] = null;
+    if (editorState.recVoices[lane]) {
+      stopNeutralTone(editorState.recVoices[lane]);
+      editorState.recVoices[lane] = null;
+    }
+    if (recordPadBtns[lane]) {
+      recordPadBtns[lane].classList.remove("active");
+    }
     syncInspector();
     updateScrollBounds();
   }
@@ -834,8 +936,10 @@
   function stopRecording() {
     if (editorState.recordPhase === "recording") {
       const stopMs = Math.max(editorState.recOffsetMs, Math.round(getCurrentRecordingMs()));
-      if (editorState.recActiveNote) {
-        commitActiveRecordedNote(stopMs);
+      for (let i = 0; i < LANE_COUNT; i++) {
+        if (editorState.recActiveNotes[i]) {
+          commitActiveRecordedNote(i, stopMs);
+        }
       }
       sweepOldNotesUpTo(stopMs);
       setCursorMs(stopMs);
@@ -845,20 +949,23 @@
       editorState.audioElement.currentTime = editorState.cursorMs / 1000;
     }
     editorState.recSessionNoteUids.clear();
-    stopNeutralTone(editorState.recVoice);
-    editorState.recVoice = null;
-    editorState.recActiveNote = null;
+    editorState.recPointerLaneById.clear();
+    stopAllRecVoices();
+    editorState.recActiveNotes = [null, null, null, null];
     editorState.recordPhase = "idle";
     recordToggleBtn.textContent = "Начать запись";
     recordToggleBtn.classList.remove("btn-recording-on");
-    recordPadBtn.classList.remove("active");
-    recordPadBtn.disabled = true;
+    for (const btn of recordPadBtns) {
+      btn.classList.remove("active");
+      btn.disabled = true;
+    }
     updateRecordStatus();
   }
 
-  function handleRecordPressDown() {
+  function handleRecordLaneDown(lane) {
+    if (lane < 0 || lane >= LANE_COUNT) return;
     if (editorState.recordPhase === "idle") return;
-    if (editorState.recActiveNote) return;
+    if (editorState.recActiveNotes[lane]) return;
 
     const nowPerf = performance.now();
     if (editorState.recordPhase === "armed") {
@@ -870,20 +977,24 @@
 
     const currentMs = getCurrentRecordingMs(nowPerf);
     sweepOldNotesUpTo(currentMs);
-    editorState.recActiveNote = {
+    editorState.recActiveNotes[lane] = {
+      lane,
       startMs: currentMs,
       currentMs,
     };
 
     if (!editorState.audioObjectUrl) {
-      editorState.recVoice = startNeutralTone();
+      editorState.recVoices[lane] = startNeutralTone(lane);
     }
-    recordPadBtn.classList.add("active");
+    if (recordPadBtns[lane]) {
+      recordPadBtns[lane].classList.add("active");
+    }
   }
 
-  function handleRecordPressUp() {
-    if (editorState.recordPhase !== "recording" || !editorState.recActiveNote) return;
-    commitActiveRecordedNote(getCurrentRecordingMs());
+  function handleRecordLaneUp(lane) {
+    if (lane < 0 || lane >= LANE_COUNT) return;
+    if (editorState.recordPhase !== "recording" || !editorState.recActiveNotes[lane]) return;
+    commitActiveRecordedNote(lane, getCurrentRecordingMs());
   }
 
   function renderTimeline() {
@@ -892,18 +1003,30 @@
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
     const startSec = Math.floor(editorState.scrollMs / 1000);
     const endSec = Math.ceil((editorState.scrollMs + visibleMs) / 1000);
+
+    // 0. Four horizontal lane backgrounds & dividers
+    for (let l = 0; l < LANE_COUNT; l++) {
+      const { rowTop, rowHeight } = laneRect(l);
+      ctx.fillStyle = l % 2 === 0 ? "#000000" : "#0a0a0a";
+      ctx.fillRect(LANE_LABEL_WIDTH, rowTop, TIMELINE_WIDTH, rowHeight);
+      if (l > 0) {
+        ctx.fillStyle = "#222222";
+        ctx.fillRect(LANE_LABEL_WIDTH, rowTop, TIMELINE_WIDTH, 1);
+      }
+    }
 
     // 1. Optional snap grid lines
     if (editorState.snapMode.type === "ms") {
       const gridStepMs = editorState.snapMode.stepMs;
       const firstGrid = Math.floor(editorState.scrollMs / gridStepMs) * gridStepMs;
-      ctx.strokeStyle = "#141414";
+      ctx.strokeStyle = "#181818";
       ctx.lineWidth = 1;
       for (let t = firstGrid; t <= editorState.scrollMs + visibleMs; t += gridStepMs) {
         const x = Math.round(msToX(t)) + 0.5;
+        if (x < LANE_LABEL_WIDTH) continue;
         ctx.beginPath();
         ctx.moveTo(x, TRACK_TOP);
         ctx.lineTo(x, TRACK_BOTTOM);
@@ -920,7 +1043,7 @@
         if (barMs <= 20) continue;
         for (let k = 1; k < div; k++) {
           const sx = msToX(b0 + (k * barMs) / div);
-          if (sx < -5 || sx > CANVAS_WIDTH + 5) continue;
+          if (sx < LANE_LABEL_WIDTH - 5 || sx > CANVAS_WIDTH + 5) continue;
           ctx.beginPath();
           ctx.moveTo(Math.round(sx) + 0.5, TRACK_TOP);
           ctx.lineTo(Math.round(sx) + 0.5, TRACK_BOTTOM);
@@ -931,7 +1054,7 @@
 
     // 2. Ruler & second markers
     ctx.fillStyle = "#0a0a0a";
-    ctx.fillRect(0, 0, CANVAS_WIDTH, RULER_HEIGHT);
+    ctx.fillRect(LANE_LABEL_WIDTH, 0, TIMELINE_WIDTH, RULER_HEIGHT);
     ctx.fillStyle = "#333333";
     ctx.fillRect(0, RULER_HEIGHT, CANVAS_WIDTH, 1);
 
@@ -941,6 +1064,7 @@
 
     for (let s = startSec; s <= endSec; s++) {
       const x = msToX(s * 1000);
+      if (x < LANE_LABEL_WIDTH - 2) continue;
       ctx.strokeStyle = "#202020";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -955,7 +1079,7 @@
     // Audio duration boundary
     if (editorState.audioDurationMs > 0) {
       const endAudioX = msToX(editorState.audioDurationMs);
-      if (endAudioX >= 0 && endAudioX <= CANVAS_WIDTH) {
+      if (endAudioX >= LANE_LABEL_WIDTH && endAudioX <= CANVAS_WIDTH) {
         ctx.save();
         ctx.strokeStyle = "#525252";
         ctx.setLineDash([4, 4]);
@@ -967,10 +1091,10 @@
       }
     }
 
-    // 3. Single horizontal rhythm lane borders
+    // 3. Track outer border
     ctx.strokeStyle = "#333333";
     ctx.lineWidth = 1;
-    ctx.strokeRect(0.5, TRACK_TOP + 0.5, CANVAS_WIDTH - 1, TRACK_HEIGHT - 1);
+    ctx.strokeRect(LANE_LABEL_WIDTH + 0.5, TRACK_TOP + 0.5, TIMELINE_WIDTH - 1, TRACK_HEIGHT - 1);
 
     // 3b. Active punch-in recording region highlight (BPM or Note recording)
     const isBpmRec = editorState.bpmRecordPhase === "recording" || editorState.bpmRecordPhase === "armed";
@@ -986,7 +1110,7 @@
           : editorState.recOffsetMs;
       const startX = msToX(recStart);
       const headX = msToX(recHead);
-      const bandLeft = Math.max(0, Math.min(startX, headX));
+      const bandLeft = Math.max(LANE_LABEL_WIDTH, Math.min(startX, headX));
       const bandRight = Math.min(CANVAS_WIDTH, Math.max(startX, headX));
 
       if (bandRight > bandLeft) {
@@ -997,7 +1121,7 @@
         ctx.fillRect(bandLeft, 0, bandRight - bandLeft, 3);
       }
 
-      if (startX >= -2 && startX <= CANVAS_WIDTH + 2) {
+      if (startX >= LANE_LABEL_WIDTH - 2 && startX <= CANVAS_WIDTH + 2) {
         ctx.save();
         ctx.strokeStyle = "#a3a3a3";
         ctx.setLineDash([3, 3]);
@@ -1010,11 +1134,11 @@
       }
     }
 
-    // 4. Recorded BPM Beats (background vertical lines across the track + ruler marker, no duration)
+    // 4. Recorded BPM Beats (background vertical lines across all 4 lanes + ruler marker)
     for (let i = 0; i < editorState.bpmBeats.length; i++) {
       const beat = editorState.bpmBeats[i];
       const bx = msToX(beat.timeMs);
-      if (bx < -20 || bx > CANVAS_WIDTH + 20) continue;
+      if (bx < LANE_LABEL_WIDTH - 20 || bx > CANVAS_WIDTH + 20) continue;
 
       const isSelected = beat.uid === editorState.selectedBeatUid;
       const flash = editorState.bpmBeatFlashes.get(beat.uid) || 0;
@@ -1025,7 +1149,6 @@
         ctx.fillRect(bx - 5, RULER_HEIGHT, 10, CANVAS_HEIGHT - RULER_HEIGHT);
       }
 
-      // Vertical beat line on background
       ctx.strokeStyle = flash > 0.2 || isSelected ? "#ffffff" : "#595959";
       ctx.lineWidth = isSelected || flash > 0.3 ? 2 : 1;
       ctx.beginPath();
@@ -1033,7 +1156,6 @@
       ctx.lineTo(lineX, CANVAS_HEIGHT);
       ctx.stroke();
 
-      // Top beat marker box in ruler (clickable handle for moving position)
       const label = `${i + 1}`;
       const boxW = Math.max(18, label.length * 7 + 8);
       ctx.fillStyle = isSelected ? "#ffffff" : "#262626";
@@ -1049,16 +1171,14 @@
       ctx.fillText(label, bx, RULER_HEIGHT / 2 + 0.5);
     }
 
-    // 5. Note blocks (drawn on top of BPM lines)
-    const noteY = TRACK_TOP + 18;
-    const noteH = TRACK_HEIGHT - 36;
-
+    // 5. Note blocks across the 4 lanes
     for (const note of editorState.notes) {
       const x = msToX(note.startMs);
       const rawW = (note.durationMs / 1000) * editorState.pxPerSec;
       const w = Math.max(5, rawW);
-      if (x + w < -10 || x > CANVAS_WIDTH + 10) continue;
+      if (x + w < LANE_LABEL_WIDTH - 10 || x > CANVAS_WIDTH + 10) continue;
 
+      const { noteY, noteH } = laneRect(note.lane);
       const isSelected = editorState.selectedNoteUids.has(note.uid);
 
       ctx.fillStyle = isSelected ? "#ffffff" : "#d4d4d4";
@@ -1067,13 +1187,13 @@
       if (isSelected) {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 2;
-        ctx.strokeRect(x - 2, noteY - 2, w + 4, noteH + 4);
+        ctx.strokeRect(x - 1.5, noteY - 1.5, w + 3, noteH + 3);
 
         if (editorState.selectedNoteUids.size === 1) {
           ctx.fillStyle = "#000000";
-          ctx.fillRect(x + 1, noteY + 8, 2, noteH - 16);
+          ctx.fillRect(x + 1, noteY + 5, 2, noteH - 10);
           if (w >= 10) {
-            ctx.fillRect(x + w - 3, noteY + 8, 2, noteH - 16);
+            ctx.fillRect(x + w - 3, noteY + 5, 2, noteH - 10);
           }
         }
       } else {
@@ -1083,30 +1203,37 @@
       }
     }
 
-    // 5b. Marquee box selection overlay
+    // 5b. 2D Marquee box selection overlay
     if (editorState.drag && editorState.drag.type === "marquee" && editorState.drag.moved) {
-      const mx1 = Math.min(editorState.drag.startX, editorState.drag.currentX);
-      const mx2 = Math.max(editorState.drag.startX, editorState.drag.currentX);
+      const mx1 = Math.max(LANE_LABEL_WIDTH, Math.min(editorState.drag.startX, editorState.drag.currentX));
+      const mx2 = Math.min(CANVAS_WIDTH, Math.max(editorState.drag.startX, editorState.drag.currentX));
+      const my1 = Math.max(TRACK_TOP + 1, Math.min(editorState.drag.startY, editorState.drag.currentY));
+      const my2 = Math.min(TRACK_BOTTOM - 1, Math.max(editorState.drag.startY, editorState.drag.currentY));
       ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
-      ctx.fillRect(mx1, TRACK_TOP + 2, mx2 - mx1, TRACK_HEIGHT - 4);
+      ctx.fillRect(mx1, my1, mx2 - mx1, my2 - my1);
       ctx.save();
       ctx.strokeStyle = "#ffffff";
       ctx.setLineDash([4, 3]);
       ctx.lineWidth = 1;
-      ctx.strokeRect(mx1 + 0.5, TRACK_TOP + 2.5, Math.max(1, mx2 - mx1 - 1), TRACK_HEIGHT - 5);
+      ctx.strokeRect(mx1 + 0.5, my1 + 0.5, Math.max(1, mx2 - mx1 - 1), Math.max(1, my2 - my1 - 1));
       ctx.restore();
     }
 
-    // 6. Active held note during recording
-    if (editorState.recordPhase === "recording" && editorState.recActiveNote) {
-      const x = msToX(editorState.recActiveNote.startMs);
-      const dur = Math.max(20, editorState.recActiveNote.currentMs - editorState.recActiveNote.startMs);
-      const w = Math.max(5, (dur / 1000) * editorState.pxPerSec);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(x, noteY, w, noteH);
-      ctx.strokeStyle = "#999999";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x - 1, noteY - 1, w + 2, noteH + 2);
+    // 6. Active held notes during 4-key recording
+    if (editorState.recordPhase === "recording") {
+      for (let l = 0; l < LANE_COUNT; l++) {
+        const active = editorState.recActiveNotes[l];
+        if (!active) continue;
+        const { noteY, noteH } = laneRect(l);
+        const x = msToX(active.startMs);
+        const dur = Math.max(20, active.currentMs - active.startMs);
+        const w = Math.max(5, (dur / 1000) * editorState.pxPerSec);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(x, noteY, w, noteH);
+        ctx.strokeStyle = "#999999";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - 1, noteY - 1, w + 2, noteH + 2);
+      }
     }
 
     // 7. Playhead / Start cursor
@@ -1116,52 +1243,58 @@
           ? getCurrentBpmRecordingMs()
           : editorState.bpmRecStartMs;
       const hx = msToX(headMs);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(hx - 1, 0, 2, CANVAS_HEIGHT);
+      if (hx >= LANE_LABEL_WIDTH) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(hx - 1, 0, 2, CANVAS_HEIGHT);
 
-      const badgeText =
-        editorState.bpmRecordPhase === "armed"
-          ? `СТАРТ ${(headMs / 1000).toFixed(2)}с`
-          : `BPM ${(headMs / 1000).toFixed(2)}с`;
-      const bw = 78;
-      const bxClamped = Math.max(2, Math.min(CANVAS_WIDTH - bw - 2, hx + 4));
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(bxClamped, 4, bw, 18);
-      ctx.fillStyle = "#000000";
-      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(badgeText, bxClamped + bw / 2, 13);
+        const badgeText =
+          editorState.bpmRecordPhase === "armed"
+            ? `СТАРТ ${(headMs / 1000).toFixed(2)}с`
+            : `BPM ${(headMs / 1000).toFixed(2)}с`;
+        const bw = 78;
+        const bxClamped = Math.max(LANE_LABEL_WIDTH + 2, Math.min(CANVAS_WIDTH - bw - 2, hx + 4));
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bxClamped, 4, bw, 18);
+        ctx.fillStyle = "#000000";
+        ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeText, bxClamped + bw / 2, 13);
+      }
     } else if (editorState.recordPhase === "recording" || editorState.recordPhase === "armed") {
       const headMs =
         editorState.recordPhase === "recording"
           ? getCurrentRecordingMs()
           : editorState.recOffsetMs;
       const hx = msToX(headMs);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(hx - 1, 0, 2, CANVAS_HEIGHT);
+      if (hx >= LANE_LABEL_WIDTH) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(hx - 1, 0, 2, CANVAS_HEIGHT);
 
-      const badgeText =
-        editorState.recordPhase === "armed"
-          ? `СТАРТ ${(headMs / 1000).toFixed(2)}с`
-          : `ЗАП ${(headMs / 1000).toFixed(2)}с`;
-      const bw = 78;
-      const bxClamped = Math.max(2, Math.min(CANVAS_WIDTH - bw - 2, hx + 4));
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(bxClamped, 4, bw, 18);
-      ctx.fillStyle = "#000000";
-      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(badgeText, bxClamped + bw / 2, 13);
+        const badgeText =
+          editorState.recordPhase === "armed"
+            ? `СТАРТ ${(headMs / 1000).toFixed(2)}с`
+            : `ЗАП ${(headMs / 1000).toFixed(2)}с`;
+        const bw = 78;
+        const bxClamped = Math.max(LANE_LABEL_WIDTH + 2, Math.min(CANVAS_WIDTH - bw - 2, hx + 4));
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bxClamped, 4, bw, 18);
+        ctx.fillStyle = "#000000";
+        ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeText, bxClamped + bw / 2, 13);
+      }
     } else if (editorState.previewing) {
       const hx = msToX(editorState.previewTimeMs);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(hx - 1, RULER_HEIGHT, 2, CANVAS_HEIGHT - RULER_HEIGHT);
+      if (hx >= LANE_LABEL_WIDTH) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(hx - 1, RULER_HEIGHT, 2, CANVAS_HEIGHT - RULER_HEIGHT);
+      }
     } else {
       // Idle start/punch-in cursor
       const cx = msToX(editorState.cursorMs);
-      if (cx >= -4 && cx <= CANVAS_WIDTH + 4) {
+      if (cx >= LANE_LABEL_WIDTH - 4 && cx <= CANVAS_WIDTH + 4) {
         ctx.save();
         ctx.strokeStyle = "#ffffff";
         ctx.setLineDash([4, 3]);
@@ -1172,7 +1305,6 @@
         ctx.stroke();
         ctx.restore();
 
-        // Downward triangle marker at top of ruler
         ctx.fillStyle = "#ffffff";
         ctx.beginPath();
         ctx.moveTo(cx - 6, 0);
@@ -1181,6 +1313,37 @@
         ctx.closePath();
         ctx.fill();
       }
+    }
+
+    // 8. Left lane-label gutter drawn on top so scrolled notes clip cleanly
+    const keys = getLaneKeys();
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillRect(0, 0, LANE_LABEL_WIDTH, CANVAS_HEIGHT);
+    ctx.fillStyle = "#333333";
+    ctx.fillRect(LANE_LABEL_WIDTH - 1, 0, 1, CANVAS_HEIGHT);
+    ctx.fillRect(0, RULER_HEIGHT, LANE_LABEL_WIDTH, 1);
+
+    ctx.fillStyle = "#737373";
+    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("КЛАВ", LANE_LABEL_WIDTH / 2, RULER_HEIGHT / 2);
+
+    for (let l = 0; l < LANE_COUNT; l++) {
+      const { rowTop, rowHeight } = laneRect(l);
+      const isRecHeld = Boolean(editorState.recActiveNotes[l]);
+      ctx.fillStyle = isRecHeld ? "#ffffff" : l % 2 === 0 ? "#0a0a0a" : "#121212";
+      ctx.fillRect(0, rowTop, LANE_LABEL_WIDTH - 1, rowHeight);
+
+      ctx.fillStyle = "#262626";
+      ctx.fillRect(0, rowTop + rowHeight - 1, LANE_LABEL_WIDTH - 1, 1);
+
+      const label = keys[l] ? keys[l].label : String(l + 1);
+      ctx.fillStyle = isRecHeld ? "#000000" : "#ffffff";
+      ctx.font = "700 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, (LANE_LABEL_WIDTH - 1) / 2, rowTop + rowHeight / 2);
     }
   }
 
@@ -1205,7 +1368,7 @@
         editorState.bpmRecCurrentMs = currentMs;
         sweepOldBpmBeatsUpTo(currentMs);
 
-        const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+        const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
         if (currentMs > editorState.scrollMs + visibleMs * 0.8) {
           editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.8);
           updateScrollBounds();
@@ -1214,8 +1377,10 @@
       } else if (editorState.recordPhase === "recording") {
         const currentMs = getCurrentRecordingMs(nowPerf);
         sweepOldNotesUpTo(currentMs);
-        if (editorState.recActiveNote) {
-          editorState.recActiveNote.currentMs = currentMs;
+        for (let l = 0; l < LANE_COUNT; l++) {
+          if (editorState.recActiveNotes[l]) {
+            editorState.recActiveNotes[l].currentMs = currentMs;
+          }
         }
 
         // Play metronome ticks while recording notes if enabled and BPM beats exist
@@ -1229,7 +1394,7 @@
         }
         editorState.lastMetronomeScanMs = currentMs;
 
-        const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+        const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
         if (currentMs > editorState.scrollMs + visibleMs * 0.8) {
           editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.8);
           updateScrollBounds();
@@ -1245,7 +1410,7 @@
         for (const note of editorState.notes) {
           if (!editorState.previewPlayedUids.has(note.uid) && currentMs >= note.startMs) {
             editorState.previewPlayedUids.add(note.uid);
-            playPreviewNoteSound(note.durationMs);
+            playPreviewNoteSound(note.durationMs, note.lane);
           }
         }
 
@@ -1259,7 +1424,7 @@
         }
         editorState.lastPreviewMetronomeScanMs = currentMs;
 
-        const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+        const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
         if (currentMs > editorState.scrollMs + visibleMs * 0.85) {
           editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.2);
           updateScrollBounds();
@@ -1293,6 +1458,7 @@
   }
 
   function hitTestBeat(canvasX, canvasY, allowTrackArea) {
+    if (canvasX < LANE_LABEL_WIDTH) return null;
     if (!allowTrackArea && canvasY > RULER_HEIGHT + 10 && canvasY < TRACK_BOTTOM - 4) {
       return null;
     }
@@ -1314,9 +1480,8 @@
   }
 
   function hitTestNote(canvasX, canvasY) {
-    const noteY = TRACK_TOP + 18;
-    const noteH = TRACK_HEIGHT - 36;
-    if (canvasY < noteY - 6 || canvasY > noteY + noteH + 6) return null;
+    if (canvasX < LANE_LABEL_WIDTH) return null;
+    if (canvasY < TRACK_TOP || canvasY > TRACK_BOTTOM) return null;
 
     const ordered = [...editorState.notes].sort((a, b) => {
       const aSel = editorState.selectedNoteUids.has(a.uid) ? 1 : 0;
@@ -1327,6 +1492,8 @@
 
     for (let i = ordered.length - 1; i >= 0; i--) {
       const note = ordered[i];
+      const { noteY, noteH } = laneRect(note.lane);
+      if (canvasY < noteY - 3 || canvasY > noteY + noteH + 3) continue;
       const x = msToX(note.startMs);
       const w = Math.max(5, (note.durationMs / 1000) * editorState.pxPerSec);
       if (canvasX >= x - 5 && canvasX <= x + w + 5) {
@@ -1346,6 +1513,7 @@
   editorCanvas.addEventListener("pointerdown", (event) => {
     if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
     const { x, y } = getCanvasLocalCoords(event);
+    if (x < LANE_LABEL_WIDTH) return;
 
     // 1. Check BPM beat handle in ruler or below track first
     const rulerBeat = hitTestBeat(x, y, false);
@@ -1389,16 +1557,23 @@
         editorCanvas.setPointerCapture(event.pointerId);
         const origItems = [];
         let minOrigStartMs = Infinity;
+        let minOrigLane = LANE_COUNT - 1;
+        let maxOrigLane = 0;
         for (const n of editorState.notes) {
           if (editorState.selectedNoteUids.has(n.uid)) {
-            origItems.push({ uid: n.uid, origStartMs: n.startMs });
+            origItems.push({ uid: n.uid, origStartMs: n.startMs, origLane: n.lane });
             minOrigStartMs = Math.min(minOrigStartMs, n.startMs);
+            minOrigLane = Math.min(minOrigLane, n.lane);
+            maxOrigLane = Math.max(maxOrigLane, n.lane);
           }
         }
         editorState.drag = {
           type: "move-group",
           primaryOrigStartMs: hitNote.note.startMs,
+          primaryOrigLane: hitNote.note.lane,
           minOrigStartMs,
+          minOrigLane,
+          maxOrigLane,
           origItems,
           startClientX: event.clientX,
           preSnapshot: captureSnapshot(),
@@ -1417,6 +1592,7 @@
         startClientX: event.clientX,
         origStartMs: hitNote.note.startMs,
         origDurationMs: hitNote.note.durationMs,
+        origLane: hitNote.note.lane,
         preSnapshot: captureSnapshot(),
         changed: false,
       };
@@ -1477,12 +1653,17 @@
           editorState.drag.moved = true;
           const minX = Math.min(editorState.drag.startX, x);
           const maxX = Math.max(editorState.drag.startX, x);
+          const minY = Math.min(editorState.drag.startY, y);
+          const maxY = Math.max(editorState.drag.startY, y);
           const nextSel = new Set(editorState.drag.baseSelected);
           for (const note of editorState.notes) {
             const nx1 = msToX(note.startMs);
             const nw = Math.max(5, (note.durationMs / 1000) * editorState.pxPerSec);
             const nx2 = nx1 + nw;
-            if (nx2 >= minX && nx1 <= maxX) {
+            const { noteY, noteH } = laneRect(note.lane);
+            const ny1 = noteY;
+            const ny2 = noteY + noteH;
+            if (nx2 >= minX && nx1 <= maxX && ny2 >= minY && ny1 <= maxY) {
               nextSel.add(note.uid);
             }
           }
@@ -1495,6 +1676,7 @@
 
       const dxCanvas = (event.clientX - editorState.drag.startClientX) * scaleX;
       const dMs = (dxCanvas / editorState.pxPerSec) * 1000;
+      const { y: localY } = getCanvasLocalCoords(event);
 
       if (editorState.drag.type === "move-beat") {
         const beat = editorState.bpmBeats.find((b) => b.uid === editorState.drag.uid);
@@ -1516,13 +1698,20 @@
         if (editorState.drag.minOrigStartMs + deltaMs < 0) {
           deltaMs = -editorState.drag.minOrigStartMs;
         }
+        const rawDeltaLane = yToLane(localY) - editorState.drag.primaryOrigLane;
+        const deltaLane = Math.max(
+          -editorState.drag.minOrigLane,
+          Math.min(LANE_COUNT - 1 - editorState.drag.maxOrigLane, rawDeltaLane)
+        );
         const byUid = new Map(editorState.notes.map((n) => [n.uid, n]));
         for (const item of editorState.drag.origItems) {
           const n = byUid.get(item.uid);
           if (!n) continue;
           const nextStart = Math.max(0, Math.round(item.origStartMs + deltaMs));
-          if (nextStart !== n.startMs) {
+          const nextLane = item.origLane + deltaLane;
+          if (nextStart !== n.startMs || nextLane !== n.lane) {
             n.startMs = nextStart;
+            n.lane = nextLane;
             editorState.drag.changed = true;
           }
         }
@@ -1539,9 +1728,11 @@
 
       const prevStart = note.startMs;
       const prevDuration = note.durationMs;
+      const prevLane = note.lane;
 
       if (editorState.drag.type === "move") {
         note.startMs = Math.max(0, snapValue(editorState.drag.origStartMs + dMs));
+        note.lane = yToLane(localY);
       } else if (editorState.drag.type === "resize-right") {
         const newEnd = snapValue(editorState.drag.origStartMs + editorState.drag.origDurationMs + dMs);
         note.durationMs = Math.max(MIN_DURATION_MS, newEnd - note.startMs);
@@ -1553,7 +1744,7 @@
         note.durationMs = origEnd - newStart;
       }
 
-      if (note.startMs !== prevStart || note.durationMs !== prevDuration) {
+      if (note.startMs !== prevStart || note.durationMs !== prevDuration || note.lane !== prevLane) {
         editorState.drag.changed = true;
       }
 
@@ -1617,6 +1808,7 @@
   editorCanvas.addEventListener("dblclick", (event) => {
     if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
     const { x, y } = getCanvasLocalCoords(event);
+    if (x < LANE_LABEL_WIDTH) return;
 
     // Double-click in ruler adds a BPM beat
     if (y <= RULER_HEIGHT + 4) {
@@ -1636,13 +1828,15 @@
       return;
     }
 
-    // Double-click in track adds a note
+    // Double-click in track adds a note on the clicked lane
     if (y >= TRACK_TOP && y <= TRACK_BOTTOM) {
       if (hitTestNote(x, y)) return;
       pushUndoSnapshot();
       const startMs = Math.max(0, snapValue(xToMs(x)));
+      const lane = yToLane(y);
       const note = {
         uid: editorState.nextUid++,
+        lane,
         startMs,
         durationMs: 160,
       };
@@ -1773,7 +1967,25 @@
     updateScrollBounds();
   });
 
+  // Song lane mode selector
+  laneModeSelect.addEventListener("change", () => {
+    editorState.laneMode = laneModeSelect.value === "random" ? "random" : "fixed";
+  });
+
   // Note inspector inputs
+  noteLaneSelect.addEventListener("change", () => {
+    if (editorState.selectedNoteUids.size === 0) return;
+    const nextLane = Math.max(0, Math.min(LANE_COUNT - 1, Number(noteLaneSelect.value) || 0));
+    pushUndoSnapshot();
+    for (const n of editorState.notes) {
+      if (editorState.selectedNoteUids.has(n.uid)) {
+        n.lane = nextLane;
+      }
+    }
+    sortNotes();
+    syncInspector();
+  });
+
   noteStartInput.addEventListener("change", () => {
     const note = getSelectedNote();
     if (!note) return;
@@ -1825,19 +2037,31 @@
     }
   });
 
-  recordPadBtn.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    handleRecordPressDown();
-  });
+  for (const btn of recordPadBtns) {
+    const lane = Number(btn.dataset.lane);
+    btn.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      if (btn.disabled) return;
+      editorState.recPointerLaneById.set(event.pointerId, lane);
+      handleRecordLaneDown(lane);
+    });
+  }
 
-  window.addEventListener("pointerup", () => {
-    if (editorState.recordPhase === "recording" && editorState.recActiveNote) {
-      handleRecordPressUp();
+  function releaseRecordPointer(event) {
+    if (editorState.recPointerLaneById.has(event.pointerId)) {
+      const lane = editorState.recPointerLaneById.get(event.pointerId);
+      editorState.recPointerLaneById.delete(event.pointerId);
+      if (editorState.recordPhase === "recording" && editorState.recActiveNotes[lane]) {
+        handleRecordLaneUp(lane);
+      }
     }
     if (editorState.bpmRecordPhase !== "idle") {
       handleBpmPressUp();
     }
-  });
+  }
+
+  window.addEventListener("pointerup", releaseRecordPointer);
+  window.addEventListener("pointercancel", releaseRecordPointer);
 
   previewToggleBtn.addEventListener("click", () => {
     if (editorState.previewing) {
@@ -1855,13 +2079,16 @@
     stopRecording();
     stopBpmRecording();
     pushUndoSnapshot();
-    let nextStart = 0;
-    if (editorState.notes.length > 0) {
+    const sel = getSelectedNote();
+    const targetLane = sel ? sel.lane : 0;
+    let nextStart = editorState.cursorMs;
+    if (editorState.notes.length > 0 && nextStart === 0) {
       const last = editorState.notes[editorState.notes.length - 1];
       nextStart = last.startMs + last.durationMs + 220;
     }
     const note = {
       uid: editorState.nextUid++,
+      lane: targetLane,
       startMs: snapValue(nextStart),
       durationMs: 160,
     };
@@ -1968,7 +2195,9 @@
     const saved = window.PianoSongs.upsertCustomSong({
       id: editorState.songId,
       name: songNameInput.value.trim() || "Моя песня",
+      laneMode: editorState.laneMode,
       notes: editorState.notes.map((n) => ({
+        lane: n.lane,
         startMs: n.startMs,
         durationMs: n.durationMs,
       })),
@@ -2067,10 +2296,15 @@
         }
         return;
       }
-      if (editorState.recordPhase !== "idle") {
+    }
+
+    if (editorState.recordPhase !== "idle" && !inInput) {
+      const keys = getLaneKeys();
+      const laneIdx = keys.findIndex((k) => k.code === event.code);
+      if (laneIdx !== -1) {
         event.preventDefault();
         if (!event.repeat) {
-          handleRecordPressDown();
+          handleRecordLaneDown(laneIdx);
         }
         return;
       }
@@ -2118,13 +2352,17 @@
 
   window.addEventListener("keyup", (event) => {
     if (!editorState.isOpen) return;
-    if (event.code === "Space") {
-      if (editorState.bpmRecordPhase !== "idle") {
+    if (event.code === "Space" && editorState.bpmRecordPhase !== "idle") {
+      event.preventDefault();
+      handleBpmPressUp();
+      return;
+    }
+    if (editorState.recordPhase === "recording") {
+      const keys = getLaneKeys();
+      const laneIdx = keys.findIndex((k) => k.code === event.code);
+      if (laneIdx !== -1) {
         event.preventDefault();
-        handleBpmPressUp();
-      } else if (editorState.recordPhase === "recording") {
-        event.preventDefault();
-        handleRecordPressUp();
+        handleRecordLaneUp(laneIdx);
       }
     }
   });
@@ -2142,14 +2380,18 @@
     if (song) {
       editorState.songId = song.id;
       songNameInput.value = song.name;
+      editorState.laneMode = song.laneMode === "random" ? "random" : "fixed";
       editorState.notes = makeEditorNotes(song.notes);
       editorState.bpmBeats = makeEditorBpmBeats(song.bpmBeats);
     } else {
       editorState.songId = null;
       songNameInput.value = "Новый ритм";
+      editorState.laneMode = "fixed";
       editorState.notes = [];
       editorState.bpmBeats = [];
     }
+    laneModeSelect.value = editorState.laneMode;
+    syncEditorKeyLabels();
 
     setSingleSelectedNote(editorState.notes[0] ? editorState.notes[0].uid : null);
     editorState.selectedBeatUid = editorState.bpmBeats[0] ? editorState.bpmBeats[0].uid : null;
@@ -2182,8 +2424,13 @@
 
   window.addEventListener("blur", () => {
     if (!editorState.isOpen) return;
-    if (editorState.recordPhase === "recording" && editorState.recActiveNote) {
-      handleRecordPressUp();
+    if (editorState.recordPhase === "recording") {
+      for (let l = 0; l < LANE_COUNT; l++) {
+        if (editorState.recActiveNotes[l]) {
+          handleRecordLaneUp(l);
+        }
+      }
+      editorState.recPointerLaneById.clear();
     }
     if (editorState.bpmRecordPhase !== "idle") {
       handleBpmPressUp();
@@ -2193,9 +2440,8 @@
 
   function setSoundEnabled(enabled) {
     editorState.audioElement.volume = enabled ? 1 : 0;
-    if (!enabled && editorState.recVoice) {
-      stopNeutralTone(editorState.recVoice);
-      editorState.recVoice = null;
+    if (!enabled) {
+      stopAllRecVoices();
     }
   }
 

@@ -248,6 +248,10 @@
     musicGain: null,
     useWebAudioMusic: false,
     songStartCtxTime: 0,
+    audioDurationSec: 0,
+    audioEndSongTime: 0,
+    musicEnded: false,
+    allNotesCleared: false,
     sessionToken: 0,
 
     phase: "idle", // "idle" | "playing" | "lost" | "won"
@@ -379,7 +383,9 @@
   function stopGameAudio() {
     state.gameAudioStarted = false;
     state.useWebAudioMusic = false;
+    state.musicEnded = false;
     if (state.musicSource) {
+      state.musicSource.onended = null;
       try {
         state.musicSource.stop();
         state.musicSource.disconnect();
@@ -570,11 +576,13 @@
   }
 
   /**
-   * Builds playable notes from a saved custom rhythm song.
-   * Each note gets a random lane (Q, W, O, P) and a random pitch at play time.
+   * Builds playable notes from a saved custom song.
+   * Uses pre-recorded 4-lane assignments when laneMode is "fixed" (default),
+   * or assigns random available lanes when laneMode is "random" or a legacy note has no lane.
    */
   function buildNotesFromCustomSong(customSong) {
     const sorted = window.PianoSongs.normalizeNotes(customSong.notes || []);
+    const useFixedLanes = customSong.laneMode !== "random";
     const laneBusyUntil = [0, 0, 0, 0];
     let prevLane = -1;
     let sameLaneStreak = 0;
@@ -585,30 +593,35 @@
       const endTime = startTime + duration;
       const isHold = raw.durationMs > HOLD_THRESHOLD_MS;
 
-      // Prefer lanes not currently holding an overlapping note
-      const availableLanes = [];
-      for (let l = 0; l < LANE_COUNT; l++) {
-        if (laneBusyUntil[l] <= startTime + 0.02) {
-          availableLanes.push(l);
+      let lane;
+      if (useFixedLanes && typeof raw.lane === "number" && raw.lane >= 0 && raw.lane < LANE_COUNT) {
+        lane = raw.lane;
+      } else {
+        // Prefer lanes not currently holding an overlapping note
+        const availableLanes = [];
+        for (let l = 0; l < LANE_COUNT; l++) {
+          if (laneBusyUntil[l] <= startTime + 0.02) {
+            availableLanes.push(l);
+          }
         }
-      }
-      const pool = availableLanes.length > 0 ? availableLanes : [0, 1, 2, 3];
+        const pool = availableLanes.length > 0 ? availableLanes : [0, 1, 2, 3];
 
-      let lane = pool[Math.floor(Math.random() * pool.length)];
-      if (pool.length > 1 && lane === prevLane) {
-        sameLaneStreak += 1;
-        if (sameLaneStreak >= 2) {
-          const altPool = pool.filter((l) => l !== prevLane);
-          lane = altPool[Math.floor(Math.random() * altPool.length)];
+        lane = pool[Math.floor(Math.random() * pool.length)];
+        if (pool.length > 1 && lane === prevLane) {
+          sameLaneStreak += 1;
+          if (sameLaneStreak >= 2) {
+            const altPool = pool.filter((l) => l !== prevLane);
+            lane = altPool[Math.floor(Math.random() * altPool.length)];
+            sameLaneStreak = 0;
+          }
+        } else {
           sameLaneStreak = 0;
         }
-      } else {
-        sameLaneStreak = 0;
       }
       prevLane = lane;
       laneBusyUntil[lane] = endTime;
 
-      const freq = PIANO_SCALE_HZ[Math.floor(Math.random() * PIANO_SCALE_HZ.length)];
+      const freq = PIANO_SCALE_HZ[lane % PIANO_SCALE_HZ.length];
 
       return {
         id: index + 1,
@@ -661,6 +674,12 @@
             )
           : [];
       state.hasCustomAudio = Boolean(customSong && customSong.hasAudio);
+      state.audioDurationSec =
+        customSong && customSong.audioDurationMs > 0 ? customSong.audioDurationMs / 1000 : 0;
+      state.audioEndSongTime =
+        state.hasCustomAudio && state.audioDurationSec > 0
+          ? LEAD_IN_SECONDS + state.audioDurationSec
+          : 0;
       if (state.hasCustomAudio) {
         ensureGameAudioLoaded(customSong.id, customSong.updatedAt || 0);
       } else {
@@ -670,6 +689,8 @@
       state.notes = generateRandomSong(RANDOM_TOTAL_NOTES);
       state.bpmBeatTimes = [];
       state.hasCustomAudio = false;
+      state.audioDurationSec = 0;
+      state.audioEndSongTime = 0;
       clearGameAudio();
     }
 
@@ -678,6 +699,8 @@
     state.lastFrameMs = 0;
     state.hitsCount = 0;
     state.resolvedCount = 0;
+    state.allNotesCleared = false;
+    state.musicEnded = false;
     state.lives = MAX_LIVES;
     state.mistakes = 0;
     state.earnedStars = 0;
@@ -770,10 +793,19 @@
         gain.connect(ac.destination);
 
         const startCtxTime = ac.currentTime + 0.04;
+        source.onended = () => {
+          if (state.musicSource === source) {
+            state.musicEnded = true;
+          }
+        };
         source.start(startCtxTime + LEAD_IN_SECONDS);
         state.musicSource = source;
         state.musicGain = gain;
         state.songStartCtxTime = startCtxTime;
+        state.audioDurationSec = state.decodedAudioBuffer.duration || state.audioDurationSec;
+        state.audioEndSongTime =
+          state.audioDurationSec > 0 ? LEAD_IN_SECONDS + state.audioDurationSec : state.audioEndSongTime;
+        state.musicEnded = false;
         state.useWebAudioMusic = true;
       } else if (state.gameAudioUrl) {
         unlockGameAudio();
@@ -822,6 +854,36 @@
     }
 
     if (state.resolvedCount >= state.totalNotes) {
+      checkWinCondition();
+    }
+  }
+
+  function checkWinCondition() {
+    if (state.phase !== "playing") return;
+    if (state.resolvedCount < state.totalNotes || state.lives <= 0) return;
+
+    state.allNotesCleared = true;
+
+    if (!state.hasCustomAudio) {
+      winGame();
+      return;
+    }
+
+    if (
+      !state.useWebAudioMusic &&
+      Number.isFinite(gameAudio.duration) &&
+      gameAudio.duration > 0
+    ) {
+      state.audioDurationSec = gameAudio.duration;
+      state.audioEndSongTime = LEAD_IN_SECONDS + gameAudio.duration;
+    }
+
+    const targetEnd = state.audioEndSongTime;
+    const audioFinished = state.useWebAudioMusic
+      ? state.musicEnded || (targetEnd > 0 && state.songTime >= targetEnd - 0.04)
+      : gameAudio.ended || (targetEnd > 0 && state.songTime >= targetEnd - 0.04);
+
+    if (audioFinished || (targetEnd <= 0 && !state.useWebAudioMusic && !state.gameAudioUrl)) {
       winGame();
     }
   }
@@ -917,7 +979,7 @@
     updateHud();
 
     if (state.resolvedCount >= state.totalNotes) {
-      winGame();
+      checkWinCondition();
     }
   }
 
@@ -935,6 +997,7 @@
     if (state.phase !== "playing") return;
 
     state.laneFlash[laneIndex] = 1;
+    if (state.allNotesCleared) return;
 
     let candidate = null;
     let bestAbsDiffMs = Infinity;
@@ -1055,6 +1118,11 @@
         completeNoteHit(held, feedback.label, feedback.color);
         if (state.phase !== "playing") return;
       }
+    }
+
+    if (state.allNotesCleared) {
+      checkWinCondition();
+      return;
     }
 
     const maxLateSeconds = HIT_WINDOW_MS / 1000;
@@ -1400,8 +1468,9 @@
       const meta = document.createElement("div");
       meta.className = "song-meta";
       const durText = window.PianoSongs.formatDurationSeconds(song.notes, song.audioDurationMs);
+      const laneModeLabel = song.laneMode === "random" ? "случ. дорожки" : "4 клавиши";
       const audioLabel = song.hasAudio && song.audioFileName ? ` · аудио: ${song.audioFileName}` : "";
-      meta.textContent = `${song.notes.length} нот · ${durText}${audioLabel}`;
+      meta.textContent = `${song.notes.length} нот · ${laneModeLabel} · ${durText}${audioLabel}`;
 
       info.appendChild(titleRow);
       info.appendChild(meta);
@@ -1485,7 +1554,7 @@
       modalKeyHintsEl.innerHTML = LANE_KEYS.map((k) => `<kbd>${escapeHtml(k.label)}</kbd>`).join("");
     }
     if (songsMenuSubtextEl) {
-      songsMenuSubtextEl.textContent = `Выберите сохранённую песню или создайте новую в редакторе ритма. При игре клавиши (${formatKeysPlain()}) и высота нот назначаются случайно.`;
+      songsMenuSubtextEl.textContent = `Выберите сохранённую песню или создайте новую в редакторе (записанные 4 клавиши ${formatKeysPlain()} или случайные дорожки).`;
     }
     if (state.phase === "idle" && !overlayEl.classList.contains("hidden")) {
       if (layout.isTouch) {
@@ -1602,6 +1671,7 @@
 
     window.PianoEditor.open(song, {
       isSoundEnabled: () => soundEnabled,
+      getLaneKeys: () => LANE_KEYS,
       onSave: (savedSong) => {
         state.mode = "custom";
         state.activeCustomSongId = savedSong.id;
