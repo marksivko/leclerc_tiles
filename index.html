@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Piano Tiles — Прототип</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app" id="app-root">
+    <header class="hud">
+      <div class="hud-left">
+        <h1>Piano Tiles</h1>
+        <span class="badge" id="current-song-badge">Случайная · 50 нот</span>
+      </div>
+      <div class="hud-stats" id="hud-stats">
+        <div class="stat">
+          <span class="stat-label">Прогресс</span>
+          <span class="stat-value" id="progress-value">0 / 50</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Очки</span>
+          <span class="stat-value" id="score-value">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Комбо</span>
+          <span class="stat-value" id="combo-value">0</span>
+        </div>
+      </div>
+      <div class="hud-actions">
+        <button id="songs-menu-btn" class="btn btn-secondary" type="button">
+          Песни
+        </button>
+        <button id="open-editor-btn" class="btn btn-secondary" type="button">
+          Редактор
+        </button>
+        <button id="keys-menu-btn" class="btn btn-secondary" type="button">
+          Клавиши
+        </button>
+        <button id="sound-toggle" class="btn btn-secondary" type="button" title="Включить/выключить звук">
+          Звук: Вкл
+        </button>
+        <button id="restart-btn" class="btn btn-secondary" type="button">
+          Заново
+        </button>
+      </div>
+    </header>
+
+    <!-- GAME VIEW -->
+    <main class="stage-wrapper" id="game-view">
+      <div class="progress-bar-track" aria-hidden="true">
+        <div class="progress-bar-fill" id="progress-bar"></div>
+      </div>
+
+      <div class="canvas-container">
+        <canvas id="game-canvas" width="480" height="680"></canvas>
+
+        <!-- Start / End Overlay -->
+        <div class="overlay" id="overlay">
+          <div class="modal" id="modal-card">
+            <h2 id="modal-title">Piano Tiles</h2>
+            <p id="modal-desc">
+              Нажимайте клавиши <strong>F</strong>, <strong>G</strong>, <strong>H</strong>, <strong>J</strong>,
+              когда белая нота оказывается <strong>посередине линии</strong> внизу.
+              Длинные ноты нужно удерживать минимум на 50%.
+            </p>
+            <div class="modal-summary hidden" id="modal-summary">
+              <div class="summary-item">
+                <span>Сыграно нот</span>
+                <strong id="summary-notes">0 / 50</strong>
+              </div>
+              <div class="summary-item">
+                <span>Очки</span>
+                <strong id="summary-score">0</strong>
+              </div>
+              <div class="summary-item">
+                <span>Макс. комбо</span>
+                <strong id="summary-combo">0</strong>
+              </div>
+              <div class="summary-item">
+                <span>Точность</span>
+                <strong id="summary-accuracy">0%</strong>
+              </div>
+            </div>
+            <div class="key-hints" id="modal-key-hints">
+              <kbd>F</kbd>
+              <kbd>G</kbd>
+              <kbd>H</kbd>
+              <kbd>J</kbd>
+            </div>
+            <div class="modal-actions-stack">
+              <button id="start-btn" class="btn btn-primary" type="button">
+                Начать (Space)
+              </button>
+              <button id="modal-songs-btn" class="btn btn-secondary btn-full" type="button">
+                Выбрать или создать песню
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Song Menu Overlay -->
+        <div class="overlay hidden" id="songs-overlay">
+          <div class="modal modal-wide">
+            <div class="modal-header-row">
+              <h2>Меню песен</h2>
+              <button id="close-songs-btn" class="btn btn-secondary btn-compact" type="button">
+                Закрыть
+              </button>
+            </div>
+            <p class="modal-subtext" id="songs-menu-subtext">
+              Выберите сохранённую песню или создайте новую в редакторе ритма. При игре клавиши (F, G, H, J) и высота нот назначаются случайно.
+            </p>
+            <div class="songs-list" id="songs-list"></div>
+            <button id="new-song-from-menu-btn" class="btn btn-primary" type="button">
+              + Создать новую песню
+            </button>
+          </div>
+        </div>
+
+        <!-- Key Bindings Overlay -->
+        <div class="overlay hidden" id="keys-overlay">
+          <div class="modal modal-wide">
+            <div class="modal-header-row">
+              <h2>Настройка клавиш</h2>
+              <button id="close-keys-btn" class="btn btn-secondary btn-compact" type="button">
+                Закрыть
+              </button>
+            </div>
+            <p class="modal-subtext" id="keybind-status">
+              Нажмите на нужную линию, затем нажмите любую клавишу на клавиатуре (Esc — отмена).
+            </p>
+            <div class="keybind-grid" id="keybind-slots"></div>
+            <button id="reset-keys-btn" class="btn btn-secondary btn-full" type="button">
+              Сбросить по умолчанию (F G H J)
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- RHYTHM EDITOR VIEW -->
+    <section class="editor-view hidden" id="editor-view">
+      <div class="editor-top-bar">
+        <div class="editor-field">
+          <label for="editor-song-name">Название песни</label>
+          <input id="editor-song-name" type="text" maxlength="48" placeholder="Например: Мой ритм" />
+        </div>
+        <div class="editor-top-actions">
+          <button id="editor-save-btn" class="btn btn-secondary" type="button">Сохранить</button>
+          <button id="editor-save-play-btn" class="btn btn-primary btn-auto" type="button">Сохранить и играть</button>
+          <button id="editor-back-btn" class="btn btn-secondary" type="button">К игре</button>
+        </div>
+      </div>
+
+      <div class="editor-panel">
+        <div class="editor-section-header">
+          <div>
+            <h3>Аудиофайл песни</h3>
+            <p class="editor-hint">
+              При добавлении аудиофайла во время игры звучит сама песня без звука нажатия нот; при проигрыше звучит сигнал ошибки и песня останавливается.
+            </p>
+          </div>
+          <div class="audio-file-status" id="editor-audio-status">Аудиофайл не выбран</div>
+        </div>
+        <div class="audio-file-controls">
+          <input id="editor-audio-input" type="file" accept="audio/*" class="hidden" />
+          <button id="editor-audio-btn" class="btn btn-secondary" type="button">
+            Выбрать аудиофайл
+          </button>
+          <button id="editor-audio-remove-btn" class="btn btn-secondary" type="button" disabled>
+            Удалить аудио
+          </button>
+        </div>
+      </div>
+
+      <div class="editor-panel">
+        <div class="editor-section-header">
+          <div>
+            <h3>Запись BPM (удары метронома)</h3>
+            <p class="editor-hint">
+              Выберите место на линейке таймлайна (или задайте курсор в мс), нажмите «Начать запись BPM» и отстукивайте <strong>Space</strong> (или кнопкой) первую долю каждого такта. При перезаписи удаляются только старые удары BPM внутри нового записанного отрезка.
+            </p>
+          </div>
+          <div class="record-status" id="bpm-record-status">Ударов BPM: 0</div>
+        </div>
+
+        <div class="record-controls">
+          <button id="bpm-record-toggle-btn" class="btn btn-secondary" type="button">
+            Начать запись BPM
+          </button>
+          <button id="bpm-record-pad-btn" class="btn btn-record-pad" type="button" disabled>
+            Отстучать первую долю (Space)
+          </button>
+          <button id="add-bpm-beat-btn" class="btn btn-secondary btn-compact" type="button">
+            + Удар BPM
+          </button>
+          <button id="clear-bpm-beats-btn" class="btn btn-secondary btn-compact" type="button">
+            Очистить BPM
+          </button>
+        </div>
+
+        <div class="bpm-inspector">
+          <span class="editor-hint" id="selected-bpm-info">Кликните по маркеру удара на линейке, чтобы изменить позицию, или по пустому месту — чтобы поставить курсор</span>
+          <div class="bpm-inspector-controls">
+            <label for="bpm-cursor-input">Курсор (мс):</label>
+            <input id="bpm-cursor-input" type="number" min="0" step="50" value="0" />
+            <button id="cursor-zero-btn" class="btn btn-secondary btn-compact" type="button">
+              В начало
+            </button>
+            <span class="bpm-divider">|</span>
+            <label for="bpm-beat-time-input">Удар (мс):</label>
+            <input id="bpm-beat-time-input" type="number" min="0" step="10" disabled />
+            <button id="delete-bpm-beat-btn" class="btn btn-secondary btn-compact" type="button" disabled>
+              Удалить удар
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="editor-panel">
+        <div class="editor-section-header">
+          <div>
+            <h3>Живая запись ритма (одной кнопкой)</h3>
+            <p class="editor-hint">
+              Поставьте курсор в нужное место, нажмите «Начать запись», затем нажимайте и удерживайте <strong>Space</strong> или кнопку ниже. При перезаписи удаляются только старые ноты внутри записанного отрезка.
+            </p>
+          </div>
+          <div class="record-status" id="record-status">Готово · Ноты: 0</div>
+        </div>
+
+        <div class="record-controls">
+          <button id="record-toggle-btn" class="btn btn-secondary" type="button">
+            Начать запись
+          </button>
+          <button id="record-pad-btn" class="btn btn-record-pad" type="button" disabled>
+            Нажимайте / удерживайте (Space)
+          </button>
+          <label class="checkbox-label">
+            <input type="checkbox" id="record-metronome-cb" checked />
+            Звук метронома при записи
+          </label>
+        </div>
+      </div>
+
+      <div class="editor-panel">
+        <div class="editor-section-header">
+          <div>
+            <h3>Таймлайн ритма</h3>
+            <p class="editor-hint">
+              Выделяйте несколько нот рамкой на дорожке или через <strong>Shift/Ctrl + клик</strong> (<strong>Ctrl+A</strong> — все), перетаскивайте вместе, тяните края для длины. <strong>Ctrl+Z</strong> — отмена. Двойной клик — добавить ноту.
+            </p>
+          </div>
+          <div class="timeline-toolbar">
+            <label class="checkbox-label">
+              <input type="checkbox" id="preview-metronome-cb" checked />
+              Метроном
+            </label>
+            <button id="preview-toggle-btn" class="btn btn-secondary btn-compact" type="button">Прослушать</button>
+            <button id="undo-btn" class="btn btn-secondary btn-compact" type="button" disabled>Отменить (Ctrl+Z)</button>
+            <button id="add-note-btn" class="btn btn-secondary btn-compact" type="button">+ Нота</button>
+            <button id="clear-notes-btn" class="btn btn-secondary btn-compact" type="button">Очистить</button>
+          </div>
+        </div>
+
+        <div class="timeline-controls-row">
+          <div class="timeline-zoom-group">
+            <span>Масштаб:</span>
+            <button id="zoom-out-btn" class="btn btn-secondary btn-compact" type="button">−</button>
+            <span id="zoom-label">100%</span>
+            <button id="zoom-in-btn" class="btn btn-secondary btn-compact" type="button">+</button>
+          </div>
+          <div class="timeline-snap-group">
+            <label for="snap-select">Привязка:</label>
+            <select id="snap-select">
+              <option value="0">Без привязки</option>
+              <option value="bpm:4">1/4 BPM</option>
+              <option value="bpm:8">1/8 BPM</option>
+              <option value="bpm:3">1/3 BPM</option>
+              <option value="bpm:6">1/6 BPM</option>
+              <option value="ms:25">25 мс</option>
+              <option value="ms:50">50 мс</option>
+              <option value="ms:100">100 мс</option>
+            </select>
+            <button id="quantize-notes-btn" class="btn btn-secondary btn-compact" type="button">
+              Примагнитить ноты
+            </button>
+          </div>
+        </div>
+
+        <div class="timeline-canvas-wrap">
+          <canvas id="editor-canvas" width="880" height="160"></canvas>
+        </div>
+
+        <div class="timeline-scroll-row">
+          <label for="timeline-scroll">Прокрутка</label>
+          <input id="timeline-scroll" type="range" min="0" max="10000" value="0" step="10" />
+        </div>
+      </div>
+
+      <div class="editor-panel">
+        <div class="editor-section-header">
+          <h3>Выбранная нота</h3>
+          <span class="editor-hint" id="selected-note-info">Кликните по ноте на таймлайне, чтобы подправить её вручную</span>
+        </div>
+
+        <div class="note-inspector" id="note-inspector">
+          <div class="inspector-field">
+            <label for="note-start-input">Нажатие (мс)</label>
+            <input id="note-start-input" type="number" min="0" step="10" disabled />
+          </div>
+          <div class="inspector-field">
+            <label for="note-end-input">Отпускание (мс)</label>
+            <input id="note-end-input" type="number" min="60" step="10" disabled />
+          </div>
+          <div class="inspector-field">
+            <label for="note-duration-input">Длительность (мс)</label>
+            <input id="note-duration-input" type="number" min="60" step="10" disabled />
+          </div>
+          <div class="inspector-actions">
+            <button id="delete-note-btn" class="btn btn-secondary" type="button" disabled>
+              Удалить ноту
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="songs.js"></script>
+  <script src="editor.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

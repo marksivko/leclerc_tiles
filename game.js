@@ -1,0 +1,1584 @@
+(() => {
+  "use strict";
+
+  const RANDOM_TOTAL_NOTES = 50;
+  const LANE_COUNT = 4;
+  const KEYBINDS_STORAGE_KEY = "piano_tiles_keybinds_v1";
+  const DEFAULT_KEY_CODES = ["KeyF", "KeyG", "KeyH", "KeyJ"];
+
+  function formatKeyCodeLabel(code) {
+    if (!code) return "?";
+    if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+    if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+    if (code.startsWith("Numpad")) return `N${code.slice(6)}`;
+    const map = {
+      Space: "SPC",
+      Semicolon: ";",
+      Quote: "'",
+      Comma: ",",
+      Period: ".",
+      Slash: "/",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Backslash: "\\",
+      Minus: "-",
+      Equal: "=",
+      Backquote: "`",
+      ArrowLeft: "←",
+      ArrowRight: "→",
+      ArrowUp: "↑",
+      ArrowDown: "↓",
+      ShiftLeft: "SHF",
+      ShiftRight: "SHF",
+      ControlLeft: "CTL",
+      ControlRight: "CTL",
+      AltLeft: "ALT",
+      AltRight: "ALT",
+      Enter: "ENT",
+      Tab: "TAB",
+    };
+    return map[code] || code.slice(0, 3).toUpperCase();
+  }
+
+  function loadLaneKeys() {
+    try {
+      const raw = localStorage.getItem(KEYBINDS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === LANE_COUNT &&
+          parsed.every((c) => typeof c === "string" && c.length > 0)
+        ) {
+          return parsed.map((code) => ({ code, label: formatKeyCodeLabel(code) }));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_KEY_CODES.map((code) => ({ code, label: formatKeyCodeLabel(code) }));
+  }
+
+  function saveLaneKeys(keys) {
+    try {
+      localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(keys.map((k) => k.code)));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  let LANE_KEYS = loadLaneKeys();
+
+  // Visual & timing constants
+  const CANVAS_WIDTH = 480;
+  const CANVAS_HEIGHT = 680;
+  const HIT_LINE_Y = 560; // Center of the target line near the bottom
+  const TAP_TILE_HEIGHT = 96;
+  const HOLD_HEAD_HEIGHT = 48;
+  const HOLD_THRESHOLD_MS = 240;
+  const FALL_SPEED = 420; // Pixels per second
+  const LEAD_IN_SECONDS = 1.45;
+  const HIT_WINDOW_MS = 185;
+  const HOLD_MIN_RATIO = 0.5;
+  const PERFECT_WINDOW_MS = 60;
+  const GREAT_WINDOW_MS = 120;
+
+  const PIANO_SCALE_HZ = [
+    261.63, // C4
+    293.66, // D4
+    329.63, // E4
+    392.0,  // G4
+    440.0,  // A4
+    523.25, // C5
+    587.33, // D5
+    659.25, // E5
+  ];
+
+  // DOM elements
+  const appRootEl = document.getElementById("app-root");
+  const gameViewEl = document.getElementById("game-view");
+  const editorViewEl = document.getElementById("editor-view");
+  const hudStatsEl = document.getElementById("hud-stats");
+  const currentSongBadgeEl = document.getElementById("current-song-badge");
+
+  const canvas = document.getElementById("game-canvas");
+  const ctx = canvas.getContext("2d");
+  const progressValueEl = document.getElementById("progress-value");
+  const scoreValueEl = document.getElementById("score-value");
+  const comboValueEl = document.getElementById("combo-value");
+  const progressBarEl = document.getElementById("progress-bar");
+
+  const songsMenuBtn = document.getElementById("songs-menu-btn");
+  const openEditorBtn = document.getElementById("open-editor-btn");
+  const keysMenuBtn = document.getElementById("keys-menu-btn");
+  const soundToggleBtn = document.getElementById("sound-toggle");
+  const restartBtn = document.getElementById("restart-btn");
+
+  const overlayEl = document.getElementById("overlay");
+  const modalTitleEl = document.getElementById("modal-title");
+  const modalDescEl = document.getElementById("modal-desc");
+  const modalKeyHintsEl = document.getElementById("modal-key-hints");
+  const modalSummaryEl = document.getElementById("modal-summary");
+  const summaryNotesEl = document.getElementById("summary-notes");
+  const summaryScoreEl = document.getElementById("summary-score");
+  const summaryComboEl = document.getElementById("summary-combo");
+  const summaryAccuracyEl = document.getElementById("summary-accuracy");
+  const startBtn = document.getElementById("start-btn");
+  const modalSongsBtn = document.getElementById("modal-songs-btn");
+
+  const songsOverlayEl = document.getElementById("songs-overlay");
+  const songsMenuSubtextEl = document.getElementById("songs-menu-subtext");
+  const closeSongsBtn = document.getElementById("close-songs-btn");
+  const songsListEl = document.getElementById("songs-list");
+  const newSongFromMenuBtn = document.getElementById("new-song-from-menu-btn");
+
+  const keysOverlayEl = document.getElementById("keys-overlay");
+  const closeKeysBtn = document.getElementById("close-keys-btn");
+  const keybindSlotsEl = document.getElementById("keybind-slots");
+  const keybindStatusEl = document.getElementById("keybind-status");
+  const resetKeysBtn = document.getElementById("reset-keys-btn");
+
+  let listeningLaneIndex = -1;
+
+  // Audio state
+  let audioCtx = null;
+  let soundEnabled = true;
+  const gameAudio = new Audio();
+  gameAudio.preload = "auto";
+
+  // Game state
+  const state = {
+    mode: "random", // "random" | "custom"
+    activeCustomSongId: null,
+    activeSongTitle: "Случайная",
+    totalNotes: RANDOM_TOTAL_NOTES,
+    hasCustomAudio: false,
+    gameAudioUrl: null,
+    gameAudioSongId: null,
+    gameAudioUpdatedAt: 0,
+    gameAudioStarted: false,
+    sessionToken: 0,
+
+    phase: "idle", // "idle" | "playing" | "lost" | "won"
+    notes: [],
+    bpmBeatTimes: [],
+    songTime: 0,
+    lastFrameMs: 0,
+    score: 0,
+    combo: 0,
+    maxCombo: 0,
+    hitsCount: 0,
+    perfectCount: 0,
+    greatCount: 0,
+    goodCount: 0,
+    laneFlash: [0, 0, 0, 0],
+    keyPressed: [false, false, false, false],
+    pointerLaneById: new Map(),
+    lanePressed: [false, false, false, false],
+    laneBadFlash: [0, 0, 0, 0],
+    holdingByLane: [null, null, null, null],
+    judgments: [],
+    missedNote: null,
+    wrongLane: -1,
+    rafId: null,
+  };
+
+  function ensureAudioContext() {
+    if (!soundEnabled) return null;
+    if (!audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        audioCtx = new AudioContextClass();
+      }
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playNoteSound(freqHz) {
+    const ac = ensureAudioContext();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const subOsc = ac.createOscillator();
+    const gain = ac.createGain();
+
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freqHz, now);
+
+    subOsc.type = "sine";
+    subOsc.frequency.setValueAtTime(freqHz * 2, now);
+
+    const subGain = ac.createGain();
+    subGain.gain.setValueAtTime(0.08, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    osc.connect(gain);
+    subOsc.connect(subGain);
+    subGain.connect(gain);
+    gain.connect(ac.destination);
+
+    osc.start(now);
+    subOsc.start(now);
+    osc.stop(now + 0.44);
+    subOsc.stop(now + 0.28);
+  }
+
+  function startSustainNoteSound(freqHz) {
+    const ac = ensureAudioContext();
+    if (!ac) return null;
+
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const subOsc = ac.createOscillator();
+    const gain = ac.createGain();
+    const subGain = ac.createGain();
+
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freqHz, now);
+
+    subOsc.type = "sine";
+    subOsc.frequency.setValueAtTime(freqHz * 2, now);
+    subGain.gain.setValueAtTime(0.06, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.2, now + 0.015);
+
+    osc.connect(gain);
+    subOsc.connect(subGain);
+    subGain.connect(gain);
+    gain.connect(ac.destination);
+
+    osc.start(now);
+    subOsc.start(now);
+    return { osc, subOsc, gain, ac };
+  }
+
+  function stopSustainNoteSound(voice) {
+    if (!voice) return;
+    const { osc, subOsc, gain, ac } = voice;
+    const now = ac.currentTime;
+    try {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(Math.max(0.001, gain.gain.value), now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+      osc.stop(now + 0.07);
+      subOsc.stop(now + 0.07);
+    } catch {
+      // ignore if already stopped
+    }
+  }
+
+  function stopAllHeldVoices() {
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const held = state.holdingByLane[i];
+      if (held && held.voice) {
+        stopSustainNoteSound(held.voice);
+        held.voice = null;
+      }
+      state.holdingByLane[i] = null;
+    }
+  }
+
+  function stopGameAudio() {
+    state.gameAudioStarted = false;
+    gameAudio.pause();
+    try {
+      gameAudio.currentTime = 0;
+    } catch {
+      // ignore if media not ready
+    }
+  }
+
+  function clearGameAudio() {
+    stopGameAudio();
+    gameAudio.removeAttribute("src");
+    gameAudio.load();
+    if (state.gameAudioUrl) {
+      URL.revokeObjectURL(state.gameAudioUrl);
+      state.gameAudioUrl = null;
+    }
+    state.gameAudioSongId = null;
+    state.gameAudioUpdatedAt = 0;
+  }
+
+  async function ensureGameAudioLoaded(songId, updatedAt = 0) {
+    if (!songId) {
+      clearGameAudio();
+      return false;
+    }
+    if (
+      state.gameAudioSongId === songId &&
+      state.gameAudioUrl &&
+      state.gameAudioUpdatedAt === updatedAt
+    ) {
+      return true;
+    }
+    const token = state.sessionToken;
+    const record = await window.PianoSongs.loadSongAudio(songId);
+    if (token !== state.sessionToken) return false;
+    if (!record || !record.blob) {
+      clearGameAudio();
+      return false;
+    }
+    clearGameAudio();
+    const url = URL.createObjectURL(record.blob);
+    state.gameAudioUrl = url;
+    state.gameAudioSongId = songId;
+    state.gameAudioUpdatedAt = updatedAt;
+    gameAudio.src = url;
+    gameAudio.load();
+    return true;
+  }
+
+  function unlockGameAudio() {
+    if (!state.gameAudioUrl) return;
+    gameAudio.muted = true;
+    const p = gameAudio.play();
+    if (p && typeof p.then === "function") {
+      p.then(() => {
+        if (!state.gameAudioStarted) {
+          gameAudio.pause();
+          gameAudio.currentTime = 0;
+          gameAudio.muted = !soundEnabled;
+        }
+      }).catch(() => {});
+    }
+  }
+
+  function playMissSound() {
+    const ac = ensureAudioContext();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.linearRampToValueAtTime(95, now + 0.28);
+
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    osc.connect(gain);
+    gain.connect(ac.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.31);
+  }
+
+  /**
+   * Default 50-note random song generator.
+   */
+  function generateRandomSong(count = RANDOM_TOTAL_NOTES) {
+    const notes = [];
+    let currentTime = LEAD_IN_SECONDS;
+    let prevLane = -1;
+    let sameLaneStreak = 0;
+    let scaleIndex = Math.floor(Math.random() * PIANO_SCALE_HZ.length);
+
+    const noteIntervals = [
+      { dt: 0.25, weight: 24 },
+      { dt: 0.32, weight: 30 },
+      { dt: 0.40, weight: 28 },
+      { dt: 0.58, weight: 12 },
+      { dt: 0.78, weight: 6 },
+    ];
+    const totalWeight = noteIntervals.reduce((sum, item) => sum + item.weight, 0);
+
+    function pickRandomInterval() {
+      let r = Math.random() * totalWeight;
+      for (const item of noteIntervals) {
+        r -= item.weight;
+        if (r <= 0) return item.dt;
+      }
+      return 0.32;
+    }
+
+    for (let i = 0; i < count; i++) {
+      let lane = Math.floor(Math.random() * LANE_COUNT);
+      if (lane === prevLane) {
+        sameLaneStreak += 1;
+        if (sameLaneStreak >= 2) {
+          lane = (lane + 1 + Math.floor(Math.random() * (LANE_COUNT - 1))) % LANE_COUNT;
+          sameLaneStreak = 0;
+        }
+      } else {
+        sameLaneStreak = 0;
+      }
+      prevLane = lane;
+
+      const step = Math.floor(Math.random() * 5) - 2;
+      scaleIndex = Math.max(0, Math.min(PIANO_SCALE_HZ.length - 1, scaleIndex + step));
+      const freq = PIANO_SCALE_HZ[(scaleIndex + lane) % PIANO_SCALE_HZ.length];
+
+      notes.push({
+        id: i + 1,
+        lane,
+        startTime: currentTime,
+        duration: 0.14,
+        endTime: currentTime + 0.14,
+        isHold: false,
+        freq,
+        hit: false,
+        holding: false,
+        missed: false,
+        voice: null,
+      });
+
+      const baseDt = pickRandomInterval();
+      const jitter = (Math.random() - 0.5) * 0.04;
+      currentTime += Math.max(0.22, baseDt + jitter);
+    }
+
+    return notes;
+  }
+
+  /**
+   * Builds playable notes from a saved custom rhythm song.
+   * Each note gets a random lane (Q, W, O, P) and a random pitch at play time.
+   */
+  function buildNotesFromCustomSong(customSong) {
+    const sorted = window.PianoSongs.normalizeNotes(customSong.notes || []);
+    const laneBusyUntil = [0, 0, 0, 0];
+    let prevLane = -1;
+    let sameLaneStreak = 0;
+
+    return sorted.map((raw, index) => {
+      const startTime = LEAD_IN_SECONDS + raw.startMs / 1000;
+      const duration = raw.durationMs / 1000;
+      const endTime = startTime + duration;
+      const isHold = raw.durationMs > HOLD_THRESHOLD_MS;
+
+      // Prefer lanes not currently holding an overlapping note
+      const availableLanes = [];
+      for (let l = 0; l < LANE_COUNT; l++) {
+        if (laneBusyUntil[l] <= startTime + 0.02) {
+          availableLanes.push(l);
+        }
+      }
+      const pool = availableLanes.length > 0 ? availableLanes : [0, 1, 2, 3];
+
+      let lane = pool[Math.floor(Math.random() * pool.length)];
+      if (pool.length > 1 && lane === prevLane) {
+        sameLaneStreak += 1;
+        if (sameLaneStreak >= 2) {
+          const altPool = pool.filter((l) => l !== prevLane);
+          lane = altPool[Math.floor(Math.random() * altPool.length)];
+          sameLaneStreak = 0;
+        }
+      } else {
+        sameLaneStreak = 0;
+      }
+      prevLane = lane;
+      laneBusyUntil[lane] = endTime;
+
+      const freq = PIANO_SCALE_HZ[Math.floor(Math.random() * PIANO_SCALE_HZ.length)];
+
+      return {
+        id: index + 1,
+        lane,
+        startTime,
+        duration,
+        endTime,
+        isHold,
+        freq,
+        hit: false,
+        holding: false,
+        missed: false,
+        voice: null,
+      };
+    });
+  }
+
+  function syncCurrentSongHeader() {
+    if (state.mode === "custom" && state.activeCustomSongId) {
+      const song = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
+      if (song && song.notes.length > 0) {
+        state.activeSongTitle = song.name;
+        state.totalNotes = song.notes.length;
+        currentSongBadgeEl.textContent = `${song.name} · ${song.notes.length} нот`;
+        return;
+      }
+      // Fallback to random if deleted or empty
+      state.mode = "random";
+      state.activeCustomSongId = null;
+    }
+
+    state.activeSongTitle = "Случайная";
+    state.totalNotes = RANDOM_TOTAL_NOTES;
+    currentSongBadgeEl.textContent = `Случайная · ${RANDOM_TOTAL_NOTES} нот`;
+  }
+
+  function resetGameState() {
+    state.sessionToken += 1;
+    stopAllHeldVoices();
+    stopGameAudio();
+    syncCurrentSongHeader();
+
+    if (state.mode === "custom" && state.activeCustomSongId) {
+      const customSong = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
+      state.notes = customSong ? buildNotesFromCustomSong(customSong) : generateRandomSong(RANDOM_TOTAL_NOTES);
+      state.bpmBeatTimes =
+        customSong && Array.isArray(customSong.bpmBeats)
+          ? window.PianoSongs.normalizeBpmBeats(customSong.bpmBeats).map(
+              (ms) => LEAD_IN_SECONDS + ms / 1000
+            )
+          : [];
+      state.hasCustomAudio = Boolean(customSong && customSong.hasAudio);
+      if (state.hasCustomAudio) {
+        ensureGameAudioLoaded(customSong.id, customSong.updatedAt || 0);
+      } else {
+        clearGameAudio();
+      }
+    } else {
+      state.notes = generateRandomSong(RANDOM_TOTAL_NOTES);
+      state.bpmBeatTimes = [];
+      state.hasCustomAudio = false;
+      clearGameAudio();
+    }
+
+    state.totalNotes = state.notes.length;
+    state.songTime = 0;
+    state.lastFrameMs = 0;
+    state.score = 0;
+    state.combo = 0;
+    state.maxCombo = 0;
+    state.hitsCount = 0;
+    state.perfectCount = 0;
+    state.greatCount = 0;
+    state.goodCount = 0;
+    state.laneFlash = [0, 0, 0, 0];
+    state.keyPressed = [false, false, false, false];
+    state.pointerLaneById.clear();
+    state.lanePressed = [false, false, false, false];
+    state.laneBadFlash = [0, 0, 0, 0];
+    state.judgments = [];
+    state.missedNote = null;
+    state.wrongLane = -1;
+    updateHud();
+  }
+
+  function updateHud() {
+    progressValueEl.textContent = `${state.hitsCount} / ${state.totalNotes}`;
+    scoreValueEl.textContent = String(state.score);
+    comboValueEl.textContent = String(state.combo);
+    const pct = state.totalNotes > 0 ? Math.round((state.hitsCount / state.totalNotes) * 100) : 0;
+    progressBarEl.style.width = `${pct}%`;
+  }
+
+  function showOverlay({ title, desc, buttonText, showSummary, isLost = false }) {
+    modalTitleEl.textContent = title;
+    modalDescEl.innerHTML = desc;
+    startBtn.textContent = buttonText;
+    overlayEl.classList.toggle("overlay-lost", Boolean(isLost));
+
+    if (showSummary) {
+      modalSummaryEl.classList.remove("hidden");
+      summaryNotesEl.textContent = `${state.hitsCount} / ${state.totalNotes}`;
+      summaryScoreEl.textContent = String(state.score);
+      summaryComboEl.textContent = String(state.maxCombo);
+      const weightedAccuracy =
+        state.hitsCount === 0 || state.totalNotes === 0
+          ? 0
+          : Math.round(
+              ((state.perfectCount * 100 + state.greatCount * 80 + state.goodCount * 60) /
+                state.totalNotes)
+            );
+      summaryAccuracyEl.textContent = `${weightedAccuracy}%`;
+    } else {
+      modalSummaryEl.classList.add("hidden");
+    }
+
+    overlayEl.classList.remove("hidden");
+  }
+
+  function hideOverlay() {
+    overlayEl.classList.remove("overlay-lost");
+    overlayEl.classList.add("hidden");
+  }
+
+  async function startGame() {
+    closeSongsMenu();
+    closeKeysMenu();
+    if (document.activeElement && document.activeElement.blur) {
+      document.activeElement.blur();
+    }
+    ensureAudioContext();
+    resetGameState();
+    const token = state.sessionToken;
+
+    if (state.totalNotes === 0) {
+      showOverlay({
+        title: "Нет нот",
+        desc: "В этой песне пока нет нот. Добавьте их в редакторе ритма.",
+        buttonText: "Начать (Space)",
+        showSummary: false,
+      });
+      return;
+    }
+
+    if (state.hasCustomAudio && state.activeCustomSongId) {
+      const customSong = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
+      const updatedAt = (customSong && customSong.updatedAt) || 0;
+      if (
+        state.gameAudioSongId === state.activeCustomSongId &&
+        state.gameAudioUrl &&
+        state.gameAudioUpdatedAt === updatedAt
+      ) {
+        unlockGameAudio();
+      } else {
+        await ensureGameAudioLoaded(state.activeCustomSongId, updatedAt);
+        if (token !== state.sessionToken) return;
+      }
+    }
+
+    state.phase = "playing";
+    state.lastFrameMs = performance.now();
+    hideOverlay();
+    if (!state.rafId) {
+      state.rafId = requestAnimationFrame(gameLoop);
+    }
+  }
+
+  function loseGame(missedNote, reasonText, wrongLaneIndex = -1) {
+    stopAllHeldVoices();
+    stopGameAudio();
+    state.phase = "lost";
+    if (missedNote) {
+      missedNote.missed = true;
+      missedNote.holding = false;
+      state.missedNote = missedNote;
+    } else {
+      state.missedNote = null;
+    }
+    state.wrongLane = wrongLaneIndex;
+    state.combo = 0;
+    updateHud();
+    playMissSound();
+
+    const defaultDesc = missedNote
+      ? `Пропущена нота №${missedNote.id} на линии <strong>${LANE_KEYS[missedNote.lane].label}</strong>. Нажимайте клавишу, когда нота находится посередине линии.`
+      : "Ошибка нажатия. Нажимайте клавишу только тогда, когда нота находится в зоне линии.";
+    showOverlay({
+      title: "Уровень проигран",
+      desc: reasonText || defaultDesc,
+      buttonText: "Сыграть заново (Space)",
+      showSummary: true,
+      isLost: true,
+    });
+  }
+
+  function winGame() {
+    stopAllHeldVoices();
+    stopGameAudio();
+    state.phase = "won";
+    updateHud();
+    showOverlay({
+      title: "Песня пройдена",
+      desc: `Все <strong>${state.totalNotes} нот</strong> песни «${escapeHtml(state.activeSongTitle)}» сыграны без единого пропуска.`,
+      buttonText: "Сыграть ещё раз (Space)",
+      showSummary: true,
+    });
+  }
+
+  function escapeHtml(text) {
+    return String(text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function addJudgment(lane, text, color) {
+    const laneWidth = CANVAS_WIDTH / LANE_COUNT;
+    state.judgments.push({
+      x: lane * laneWidth + laneWidth / 2,
+      y: HIT_LINE_Y - 62,
+      text,
+      color,
+      alpha: 1,
+    });
+  }
+
+  function completeNoteHit(note, judgmentLabel, judgmentColor, basePoints) {
+    note.hit = true;
+    note.holding = false;
+    if (note.voice) {
+      stopSustainNoteSound(note.voice);
+      note.voice = null;
+    }
+    if (state.holdingByLane[note.lane] === note) {
+      state.holdingByLane[note.lane] = null;
+    }
+
+    state.hitsCount += 1;
+    state.combo += 1;
+    state.maxCombo = Math.max(state.maxCombo, state.combo);
+
+    const comboBonus = Math.min(state.combo, 25) * 2;
+    state.score += basePoints + comboBonus;
+
+    addJudgment(note.lane, judgmentLabel, judgmentColor);
+    updateHud();
+
+    if (state.hitsCount >= state.totalNotes) {
+      winGame();
+    }
+  }
+
+  function scoreAccuracyBucket(absDiffMs) {
+    if (absDiffMs <= PERFECT_WINDOW_MS) {
+      state.perfectCount += 1;
+      return { label: "Идеально", color: "#ffffff", basePoints: 100 };
+    }
+    if (absDiffMs <= GREAT_WINDOW_MS) {
+      state.greatCount += 1;
+      return { label: "Отлично", color: "#d4d4d4", basePoints: 80 };
+    }
+    state.goodCount += 1;
+    return { label: "Хорошо", color: "#a3a3a3", basePoints: 50 };
+  }
+
+  function handleLanePress(laneIndex) {
+    if (state.phase !== "playing") return;
+
+    state.laneFlash[laneIndex] = 1;
+
+    let candidate = null;
+    let bestAbsDiffMs = Infinity;
+
+    for (const note of state.notes) {
+      if (note.hit || note.missed || note.holding || note.lane !== laneIndex) continue;
+      const diffMs = (state.songTime - note.startTime) * 1000;
+      const absDiffMs = Math.abs(diffMs);
+      if (absDiffMs <= HIT_WINDOW_MS && absDiffMs < bestAbsDiffMs) {
+        candidate = note;
+        bestAbsDiffMs = absDiffMs;
+      }
+      if (note.startTime - state.songTime > HIT_WINDOW_MS / 1000) {
+        break;
+      }
+    }
+
+    if (!candidate) {
+      state.laneBadFlash[laneIndex] = 1;
+      loseGame(
+        null,
+        `Лишнее нажатие на линии <strong>${LANE_KEYS[laneIndex].label}</strong> — в этот момент на ней не было ноты.`,
+        laneIndex
+      );
+      return;
+    }
+
+    const bucket = scoreAccuracyBucket(bestAbsDiffMs);
+
+    if (!candidate.isHold) {
+      if (!state.hasCustomAudio) {
+        playNoteSound(candidate.freq);
+      }
+      completeNoteHit(candidate, bucket.label, bucket.color, bucket.basePoints);
+      return;
+    }
+
+    // Start holding a long note (silent if song has its own audio file)
+    candidate.holding = true;
+    candidate.pressedAtSongTime = state.songTime;
+    candidate.holdBucket = bucket;
+    candidate.voice = state.hasCustomAudio ? null : startSustainNoteSound(candidate.freq);
+    state.holdingByLane[laneIndex] = candidate;
+    addJudgment(laneIndex, "Удерживайте", "#d4d4d4");
+  }
+
+  function handleLaneRelease(laneIndex) {
+    if (state.phase !== "playing") return;
+    const held = state.holdingByLane[laneIndex];
+    if (!held || !held.holding) return;
+
+    const heldDuration = Math.max(
+      state.songTime - held.startTime,
+      state.songTime - (held.pressedAtSongTime !== undefined ? held.pressedAtSongTime : held.startTime)
+    );
+    if (heldDuration < held.duration * HOLD_MIN_RATIO) {
+      loseGame(
+        held,
+        `Длинная нота №${held.id} на линии <strong>${LANE_KEYS[laneIndex].label}</strong> отпущена слишком рано (удерживайте минимум 50% длины).`
+      );
+      return;
+    }
+
+    const bucket = held.holdBucket || { label: "Отлично", color: "#ffffff", basePoints: 90 };
+    completeNoteHit(held, bucket.label, bucket.color, bucket.basePoints + 30);
+  }
+
+  function update(dt) {
+    for (let i = 0; i < LANE_COUNT; i++) {
+      state.laneFlash[i] = Math.max(0, state.laneFlash[i] - dt * 5.5);
+      state.laneBadFlash[i] = Math.max(0, state.laneBadFlash[i] - dt * 4.5);
+    }
+
+    for (let i = state.judgments.length - 1; i >= 0; i--) {
+      const j = state.judgments[i];
+      j.y -= dt * 42;
+      j.alpha -= dt * 1.9;
+      if (j.alpha <= 0) {
+        state.judgments.splice(i, 1);
+      }
+    }
+
+    if (state.phase !== "playing") return;
+
+    if (state.hasCustomAudio && state.gameAudioUrl) {
+      if (state.songTime < LEAD_IN_SECONDS) {
+        state.songTime += dt;
+        if (state.songTime >= LEAD_IN_SECONDS && !state.gameAudioStarted) {
+          state.gameAudioStarted = true;
+          gameAudio.muted = !soundEnabled;
+          gameAudio.currentTime = Math.max(0, state.songTime - LEAD_IN_SECONDS);
+          gameAudio.play().catch(() => {});
+        }
+      } else if (state.gameAudioStarted && !gameAudio.paused && !gameAudio.ended) {
+        if (gameAudio.currentTime > 0) {
+          state.songTime = Math.max(state.songTime, LEAD_IN_SECONDS + gameAudio.currentTime);
+        } else {
+          state.songTime += dt;
+        }
+      } else {
+        state.songTime += dt;
+      }
+    } else {
+      state.songTime += dt;
+    }
+
+    // Auto-complete held notes once songTime reaches endTime
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const held = state.holdingByLane[i];
+      if (held && held.holding && state.songTime >= held.endTime - 0.02) {
+        const bucket = held.holdBucket || { label: "Идеально", color: "#ffffff", basePoints: 100 };
+        completeNoteHit(held, bucket.label, bucket.color, bucket.basePoints + 40);
+        if (state.phase !== "playing") return;
+      }
+    }
+
+    const maxLateSeconds = HIT_WINDOW_MS / 1000;
+    for (const note of state.notes) {
+      if (note.hit || note.missed || note.holding) continue;
+      if (state.songTime - note.startTime > maxLateSeconds) {
+        loseGame(note);
+        return;
+      }
+    }
+  }
+
+  function render() {
+    const laneWidth = CANVAS_WIDTH / LANE_COUNT;
+
+    // 1. Pure black track background
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Subtle neutral lane press feedback
+    for (let i = 0; i < LANE_COUNT; i++) {
+      if (state.laneFlash[i] > 0 || state.lanePressed[i]) {
+        const alpha = Math.max(state.laneFlash[i] * 0.14, state.lanePressed[i] ? 0.08 : 0);
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.fillRect(i * laneWidth, 0, laneWidth, CANVAS_HEIGHT);
+      }
+
+      if (state.laneBadFlash[i] > 0) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${state.laneBadFlash[i] * 0.06})`;
+        ctx.fillRect(i * laneWidth, HIT_LINE_Y - TAP_TILE_HEIGHT / 2, laneWidth, TAP_TILE_HEIGHT);
+      }
+
+      if (state.phase === "lost" && state.wrongLane === i) {
+        ctx.fillStyle = "rgba(220, 38, 38, 0.22)";
+        ctx.fillRect(i * laneWidth, 0, laneWidth, CANVAS_HEIGHT);
+
+        ctx.fillStyle = "#dc2626";
+        ctx.fillRect(i * laneWidth + 6, HIT_LINE_Y - TAP_TILE_HEIGHT / 2, laneWidth - 12, TAP_TILE_HEIGHT);
+        ctx.strokeStyle = "#fca5a5";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(
+          i * laneWidth + 7,
+          HIT_LINE_Y - TAP_TILE_HEIGHT / 2 + 1,
+          laneWidth - 14,
+          TAP_TILE_HEIGHT - 2
+        );
+      }
+    }
+
+    // 2. Neutral hit zone & target line near the bottom
+    const tolerancePx = (HIT_WINDOW_MS / 1000) * FALL_SPEED;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+    ctx.fillRect(0, HIT_LINE_Y - TAP_TILE_HEIGHT / 2, CANVAS_WIDTH, TAP_TILE_HEIGHT);
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, HIT_LINE_Y - tolerancePx * 0.5);
+    ctx.lineTo(CANVAS_WIDTH, HIT_LINE_Y - tolerancePx * 0.5);
+    ctx.moveTo(0, HIT_LINE_Y + tolerancePx * 0.5);
+    ctx.lineTo(CANVAS_WIDTH, HIT_LINE_Y + tolerancePx * 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // Main horizontal target line
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, HIT_LINE_Y - 1.5, CANVAS_WIDTH, 3);
+
+    // 3. Vertical lane dividers
+    ctx.strokeStyle = "#262626";
+    ctx.lineWidth = 1;
+    for (let i = 1; i < LANE_COUNT; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * laneWidth + 0.5, 0);
+      ctx.lineTo(i * laneWidth + 0.5, CANVAS_HEIGHT);
+      ctx.stroke();
+    }
+
+    // 3b. Recorded BPM downbeat horizontal background lines (visual only, no sound in gameplay)
+    if (state.bpmBeatTimes.length > 0) {
+      ctx.strokeStyle = "#3a3a3a";
+      ctx.lineWidth = 1.5;
+      for (const beatTime of state.bpmBeatTimes) {
+        const y = HIT_LINE_Y - (beatTime - state.songTime) * FALL_SPEED;
+        if (y < -4 || y > CANVAS_HEIGHT + 4) continue;
+        const lineY = Math.round(y) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, lineY);
+        ctx.lineTo(CANVAS_WIDTH, lineY);
+        ctx.stroke();
+      }
+    }
+
+    // 4. Falling white rectangular notes (tap & hold)
+    const tileMarginX = 6;
+    const tileWidth = laneWidth - tileMarginX * 2;
+
+    for (const note of state.notes) {
+      if (note.hit) continue;
+
+      const headCenterY = HIT_LINE_Y - (note.startTime - state.songTime) * FALL_SPEED;
+      const x = note.lane * laneWidth + tileMarginX;
+
+      if (!note.isHold) {
+        const topY = headCenterY - TAP_TILE_HEIGHT / 2;
+        const bottomY = headCenterY + TAP_TILE_HEIGHT / 2;
+        if (bottomY < -20 || topY > CANVAS_HEIGHT + 20) continue;
+
+        if (note.missed) {
+          ctx.fillStyle = "#dc2626";
+          ctx.fillRect(x, topY, tileWidth, TAP_TILE_HEIGHT);
+          ctx.strokeStyle = "#fca5a5";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 1, topY + 1, tileWidth - 2, TAP_TILE_HEIGHT - 2);
+        } else {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(x, topY, tileWidth, TAP_TILE_HEIGHT);
+          // Crisp dark outer contour so adjacent notes on the same lane never merge
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = 2.5;
+          ctx.strokeRect(x + 1.25, topY + 1.25, tileWidth - 2.5, TAP_TILE_HEIGHT - 2.5);
+          ctx.strokeStyle = "#666666";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x + 3.5, topY + 3.5, tileWidth - 7, TAP_TILE_HEIGHT - 7);
+        }
+
+        ctx.fillStyle = note.missed ? "rgba(255, 255, 255, 0.75)" : "rgba(0, 0, 0, 0.35)";
+        ctx.fillRect(x + 14, headCenterY - 1, tileWidth - 28, 2);
+      } else {
+        const tailY = HIT_LINE_Y - (note.endTime - state.songTime) * FALL_SPEED;
+        const headBottomY = headCenterY + HOLD_HEAD_HEIGHT / 2;
+        const visibleBottomY = note.holding ? HIT_LINE_Y : headBottomY;
+        const visibleTopY = Math.min(tailY, visibleBottomY - 4);
+
+        if (headBottomY < -20 || visibleTopY > CANVAS_HEIGHT + 20) continue;
+
+        // Hold body bar extending from tailY to visibleBottomY
+        const bodyMargin = 16;
+        const bodyX = x + bodyMargin;
+        const bodyW = tileWidth - bodyMargin * 2;
+        const bodyH = Math.max(4, visibleBottomY - visibleTopY);
+
+        if (note.missed) {
+          ctx.fillStyle = "#991b1b";
+          ctx.fillRect(bodyX, visibleTopY, bodyW, bodyH);
+          ctx.strokeStyle = "#fca5a5";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bodyX + 0.75, visibleTopY + 0.75, bodyW - 1.5, bodyH - 1.5);
+        } else {
+          ctx.fillStyle = note.holding ? "#e5e5e5" : "#a3a3a3";
+          ctx.fillRect(bodyX, visibleTopY, bodyW, bodyH);
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(bodyX + 1, visibleTopY + 1, Math.max(1, bodyW - 2), Math.max(1, bodyH - 2));
+        }
+
+        // Head block aligned at headCenterY (or anchored at HIT_LINE_Y while holding)
+        const headDrawCenterY = note.holding ? HIT_LINE_Y : headCenterY;
+        const headTopY = headDrawCenterY - HOLD_HEAD_HEIGHT / 2;
+
+        if (note.missed) {
+          ctx.fillStyle = "#dc2626";
+          ctx.fillRect(x, headTopY, tileWidth, HOLD_HEAD_HEIGHT);
+          ctx.strokeStyle = "#fca5a5";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 1, headTopY + 1, tileWidth - 2, HOLD_HEAD_HEIGHT - 2);
+        } else {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(x, headTopY, tileWidth, HOLD_HEAD_HEIGHT);
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = 2.5;
+          ctx.strokeRect(x + 1.25, headTopY + 1.25, tileWidth - 2.5, HOLD_HEAD_HEIGHT - 2.5);
+          ctx.strokeStyle = "#666666";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x + 3.5, headTopY + 3.5, tileWidth - 7, HOLD_HEAD_HEIGHT - 7);
+        }
+
+        ctx.fillStyle = note.missed ? "rgba(255, 255, 255, 0.75)" : "rgba(0, 0, 0, 0.4)";
+        ctx.fillRect(x + 14, headDrawCenterY - 1, tileWidth - 28, 2);
+      }
+    }
+
+    // 5. Bottom key labels bar
+    const footerTop = HIT_LINE_Y + TAP_TILE_HEIGHT / 2 + 8;
+    const footerHeight = CANVAS_HEIGHT - footerTop;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, footerTop, CANVAS_WIDTH, footerHeight);
+
+    ctx.fillStyle = "#333333";
+    ctx.fillRect(0, footerTop, CANVAS_WIDTH, 1);
+
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const cx = i * laneWidth + laneWidth / 2;
+      const cy = footerTop + footerHeight / 2;
+      const isErrorLane =
+        state.phase === "lost" &&
+        (state.wrongLane === i || (state.missedNote && state.missedNote.lane === i));
+      const isActive = state.lanePressed[i] || state.laneFlash[i] > 0.3;
+
+      ctx.fillStyle = isErrorLane ? "#dc2626" : isActive ? "#ffffff" : "#0a0a0a";
+      ctx.fillRect(cx - 21, cy - 19, 42, 38);
+
+      ctx.strokeStyle = isErrorLane ? "#fca5a5" : isActive ? "#ffffff" : "#525252";
+      ctx.lineWidth = isErrorLane ? 1.5 : 1;
+      ctx.strokeRect(cx - 20.5, cy - 18.5, 41, 37);
+
+      ctx.fillStyle = isErrorLane ? "#ffffff" : isActive ? "#000000" : "#ffffff";
+      ctx.font = "600 17px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(LANE_KEYS[i].label, cx, cy + 1);
+    }
+
+    // 6. Floating hit judgments
+    for (const j of state.judgments) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, j.alpha);
+      ctx.font = "600 15px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = j.color;
+      ctx.fillText(j.text, j.x, j.y);
+      ctx.restore();
+    }
+  }
+
+  function gameLoop(nowMs) {
+    if (!state.lastFrameMs) state.lastFrameMs = nowMs;
+    const dt = Math.min(0.05, Math.max(0, (nowMs - state.lastFrameMs) / 1000));
+    state.lastFrameMs = nowMs;
+
+    update(dt);
+    render();
+
+    state.rafId = requestAnimationFrame(gameLoop);
+  }
+
+  // Song Menu UI
+  function renderSongsMenu() {
+    const customSongs = window.PianoSongs.loadCustomSongs();
+    songsListEl.innerHTML = "";
+
+    // Built-in Random 50-note song row
+    const randomRow = document.createElement("div");
+    randomRow.className = `song-row ${state.mode === "random" ? "active" : ""}`;
+    randomRow.innerHTML = `
+      <div class="song-info">
+        <div class="song-title">Случайная песня</div>
+        <div class="song-meta">50 нот · случайные клавиши и ритм</div>
+      </div>
+      <div class="song-row-actions">
+        <button class="btn btn-secondary btn-compact" type="button" data-action="play-random">Играть</button>
+      </div>
+    `;
+    const playRandomBtn = randomRow.querySelector('[data-action="play-random"]');
+    if (playRandomBtn) {
+      playRandomBtn.addEventListener("click", () => {
+        state.mode = "random";
+        state.activeCustomSongId = null;
+        startGame();
+      });
+    }
+    songsListEl.appendChild(randomRow);
+
+    if (customSongs.length === 0) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "songs-empty";
+      emptyEl.textContent = "Сохранённых песен пока нет. Создайте ритм в редакторе.";
+      songsListEl.appendChild(emptyEl);
+      return;
+    }
+
+    for (const song of customSongs) {
+      const isCurrent = state.mode === "custom" && state.activeCustomSongId === song.id;
+      const row = document.createElement("div");
+      row.className = `song-row ${isCurrent ? "active" : ""}`;
+
+      const info = document.createElement("div");
+      info.className = "song-info";
+
+      const title = document.createElement("div");
+      title.className = "song-title";
+      title.textContent = song.name;
+
+      const meta = document.createElement("div");
+      meta.className = "song-meta";
+      const durText = window.PianoSongs.formatDurationSeconds(song.notes, song.audioDurationMs);
+      const audioLabel = song.hasAudio && song.audioFileName ? ` · аудио: ${song.audioFileName}` : "";
+      meta.textContent = `${song.notes.length} нот · ${durText}${audioLabel}`;
+
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "song-row-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.className = "btn btn-secondary btn-compact";
+      playBtn.type = "button";
+      playBtn.textContent = "Играть";
+      playBtn.addEventListener("click", () => {
+        selectCustomSongAndPlay(song.id);
+      });
+
+      const editBtn = document.createElement("button");
+      editBtn.className = "btn btn-secondary btn-compact";
+      editBtn.type = "button";
+      editBtn.textContent = "Изм.";
+      editBtn.addEventListener("click", () => {
+        openEditorForSong(song);
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn btn-secondary btn-compact";
+      delBtn.type = "button";
+      delBtn.textContent = "Удалить";
+      delBtn.addEventListener("click", () => {
+        window.PianoSongs.deleteCustomSong(song.id);
+        if (state.mode === "custom" && state.activeCustomSongId === song.id) {
+          state.mode = "random";
+          state.activeCustomSongId = null;
+          resetGameState();
+        }
+        renderSongsMenu();
+      });
+
+      actions.appendChild(playBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      songsListEl.appendChild(row);
+    }
+  }
+
+  function selectCustomSongAndPlay(songId) {
+    state.mode = "custom";
+    state.activeCustomSongId = songId;
+    startGame();
+  }
+
+  function formatKeysStrongHtml() {
+    return LANE_KEYS.map((k) => `<strong>${escapeHtml(k.label)}</strong>`).join(", ");
+  }
+
+  function formatKeysPlain() {
+    return LANE_KEYS.map((k) => k.label).join(", ");
+  }
+
+  function syncKeybindDisplays() {
+    if (modalKeyHintsEl) {
+      modalKeyHintsEl.innerHTML = LANE_KEYS.map((k) => `<kbd>${escapeHtml(k.label)}</kbd>`).join("");
+    }
+    if (songsMenuSubtextEl) {
+      songsMenuSubtextEl.textContent = `Выберите сохранённую песню или создайте новую в редакторе ритма. При игре клавиши (${formatKeysPlain()}) и высота нот назначаются случайно.`;
+    }
+    if (state.phase === "idle" && !overlayEl.classList.contains("hidden")) {
+      modalDescEl.innerHTML =
+        state.mode === "custom"
+          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
+          : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`;
+    }
+  }
+
+  function renderKeybindSlots() {
+    keybindSlotsEl.innerHTML = "";
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `keybind-slot ${listeningLaneIndex === i ? "listening" : ""}`;
+      btn.dataset.lane = String(i);
+      btn.innerHTML = `
+        <span class="keybind-slot-lane">Линия ${i + 1}</span>
+        <span class="keybind-slot-key">${listeningLaneIndex === i ? "..." : escapeHtml(LANE_KEYS[i].label)}</span>
+      `;
+      btn.addEventListener("click", () => {
+        listeningLaneIndex = i;
+        keybindStatusEl.textContent = `Нажмите любую клавишу для Линии ${i + 1} (Esc — отмена)...`;
+        renderKeybindSlots();
+      });
+      keybindSlotsEl.appendChild(btn);
+    }
+  }
+
+  function openKeysMenu() {
+    if (window.PianoEditor.isOpen()) {
+      closeEditorView();
+    }
+    closeSongsMenu();
+    stopAllHeldVoices();
+    stopGameAudio();
+    if (state.phase === "playing") {
+      state.phase = "idle";
+      resetGameState();
+      showOverlay({
+        title: state.activeSongTitle,
+        desc:
+          state.mode === "custom"
+            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
+            : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`,
+        buttonText: "Начать (Space)",
+        showSummary: false,
+      });
+    }
+    listeningLaneIndex = -1;
+    keybindStatusEl.textContent = "Нажмите на нужную линию, затем нажмите любую клавишу на клавиатуре (Esc — отмена).";
+    renderKeybindSlots();
+    keysOverlayEl.classList.remove("hidden");
+  }
+
+  function closeKeysMenu() {
+    listeningLaneIndex = -1;
+    keysOverlayEl.classList.add("hidden");
+  }
+
+  function openSongsMenu() {
+    if (window.PianoEditor.isOpen()) {
+      closeEditorView();
+    }
+    closeKeysMenu();
+    stopAllHeldVoices();
+    stopGameAudio();
+    if (state.phase === "playing") {
+      state.phase = "idle";
+      resetGameState();
+      showOverlay({
+        title: state.activeSongTitle,
+        desc:
+          state.mode === "custom"
+            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
+            : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`,
+        buttonText: "Начать (Space)",
+        showSummary: false,
+      });
+    }
+    renderSongsMenu();
+    songsOverlayEl.classList.remove("hidden");
+  }
+
+  function closeSongsMenu() {
+    songsOverlayEl.classList.add("hidden");
+  }
+
+  // View switching: Game <-> Rhythm Editor
+  function openEditorForSong(song) {
+    closeSongsMenu();
+    closeKeysMenu();
+    stopAllHeldVoices();
+    clearGameAudio();
+    state.phase = "idle";
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+
+    appRootEl.classList.add("editor-open");
+    gameViewEl.classList.add("hidden");
+    hudStatsEl.classList.add("hidden");
+    restartBtn.classList.add("hidden");
+    editorViewEl.classList.remove("hidden");
+
+    window.PianoEditor.open(song, {
+      isSoundEnabled: () => soundEnabled,
+      onSave: (savedSong) => {
+        state.mode = "custom";
+        state.activeCustomSongId = savedSong.id;
+        syncCurrentSongHeader();
+      },
+      onSaveAndPlay: (savedSong) => {
+        state.mode = "custom";
+        state.activeCustomSongId = savedSong.id;
+        closeEditorView();
+        startGame();
+      },
+      onBack: () => {
+        closeEditorView();
+      },
+    });
+  }
+
+  function closeEditorView() {
+    window.PianoEditor.close();
+    editorViewEl.classList.add("hidden");
+    gameViewEl.classList.remove("hidden");
+    hudStatsEl.classList.remove("hidden");
+    restartBtn.classList.remove("hidden");
+    appRootEl.classList.remove("editor-open");
+
+    resetGameState();
+    showOverlay({
+      title: state.activeSongTitle,
+      desc:
+        state.mode === "custom"
+          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
+          : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`,
+      buttonText: "Начать (Space)",
+      showSummary: false,
+    });
+    if (!state.rafId) {
+      state.lastFrameMs = 0;
+      state.rafId = requestAnimationFrame(gameLoop);
+    }
+  }
+
+  function syncLanePressedState(lane) {
+    let anyPointer = false;
+    for (const pLane of state.pointerLaneById.values()) {
+      if (pLane === lane) {
+        anyPointer = true;
+        break;
+      }
+    }
+    state.lanePressed[lane] = state.keyPressed[lane] || anyPointer;
+  }
+
+  function resolveLaneFromKeyEvent(event) {
+    return LANE_KEYS.findIndex((k) => k.code === event.code);
+  }
+
+  // Global keyboard controls for Game View
+  window.addEventListener("keydown", (event) => {
+    if (window.PianoEditor.isOpen()) return;
+
+    if (!keysOverlayEl.classList.contains("hidden")) {
+      event.preventDefault();
+      if (event.code === "Escape") {
+        if (listeningLaneIndex !== -1) {
+          listeningLaneIndex = -1;
+          keybindStatusEl.textContent = "Назначение отменено. Выберите линию или закройте окно.";
+          renderKeybindSlots();
+        } else {
+          closeKeysMenu();
+        }
+        return;
+      }
+
+      if (listeningLaneIndex !== -1 && event.code) {
+        const newCode = event.code;
+        const existingIdx = LANE_KEYS.findIndex((k) => k.code === newCode);
+        if (existingIdx !== -1 && existingIdx !== listeningLaneIndex) {
+          // Swap keys if already assigned to another lane
+          const prev = LANE_KEYS[listeningLaneIndex];
+          LANE_KEYS[listeningLaneIndex] = LANE_KEYS[existingIdx];
+          LANE_KEYS[existingIdx] = prev;
+        } else {
+          LANE_KEYS[listeningLaneIndex] = {
+            code: newCode,
+            label: formatKeyCodeLabel(newCode),
+          };
+        }
+        saveLaneKeys(LANE_KEYS);
+        const boundLane = listeningLaneIndex + 1;
+        const boundLabel = LANE_KEYS[listeningLaneIndex].label;
+        listeningLaneIndex = -1;
+        keybindStatusEl.textContent = `Линия ${boundLane} назначена на клавишу ${boundLabel}.`;
+        renderKeybindSlots();
+        syncKeybindDisplays();
+      }
+      return;
+    }
+
+    if (!songsOverlayEl.classList.contains("hidden")) {
+      if (event.code === "Escape") {
+        closeSongsMenu();
+      }
+      return;
+    }
+
+    if (event.code === "Space" || event.code === "Enter") {
+      if (state.phase !== "playing") {
+        event.preventDefault();
+        startGame();
+        return;
+      }
+    }
+
+    if (event.code === "KeyR" && state.phase !== "playing") {
+      startGame();
+      return;
+    }
+
+    const lane = resolveLaneFromKeyEvent(event);
+    if (lane === -1) return;
+
+    event.preventDefault();
+    if (event.repeat) return;
+
+    state.keyPressed[lane] = true;
+    syncLanePressedState(lane);
+    handleLanePress(lane);
+  });
+
+  window.addEventListener("keyup", (event) => {
+    if (window.PianoEditor.isOpen()) return;
+    const lane = resolveLaneFromKeyEvent(event);
+    if (lane !== -1) {
+      state.keyPressed[lane] = false;
+      syncLanePressedState(lane);
+      if (!state.lanePressed[lane]) {
+        handleLaneRelease(lane);
+      }
+    }
+  });
+
+  canvas.addEventListener("pointerdown", (event) => {
+    if (state.phase !== "playing") return;
+    const rect = canvas.getBoundingClientRect();
+    const relX = ((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH;
+    const lane = Math.max(0, Math.min(LANE_COUNT - 1, Math.floor(relX / (CANVAS_WIDTH / LANE_COUNT))));
+    state.pointerLaneById.set(event.pointerId, lane);
+    syncLanePressedState(lane);
+    handleLanePress(lane);
+  });
+
+  function releasePointer(event) {
+    if (window.PianoEditor.isOpen()) return;
+    if (!state.pointerLaneById.has(event.pointerId)) return;
+    const lane = state.pointerLaneById.get(event.pointerId);
+    state.pointerLaneById.delete(event.pointerId);
+    syncLanePressedState(lane);
+    if (!state.lanePressed[lane]) {
+      handleLaneRelease(lane);
+    }
+  }
+
+  window.addEventListener("pointerup", releasePointer);
+  window.addEventListener("pointercancel", releasePointer);
+
+  window.addEventListener("blur", () => {
+    if (window.PianoEditor.isOpen()) return;
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const wasPressed = state.lanePressed[i];
+      state.keyPressed[i] = false;
+      state.lanePressed[i] = false;
+      if (wasPressed) {
+        handleLaneRelease(i);
+      }
+    }
+    state.pointerLaneById.clear();
+  });
+
+  // Buttons
+  startBtn.addEventListener("click", () => {
+    startGame();
+  });
+
+  restartBtn.addEventListener("click", () => {
+    startGame();
+  });
+
+  songsMenuBtn.addEventListener("click", () => {
+    openSongsMenu();
+  });
+
+  modalSongsBtn.addEventListener("click", () => {
+    openSongsMenu();
+  });
+
+  closeSongsBtn.addEventListener("click", () => {
+    closeSongsMenu();
+  });
+
+  keysMenuBtn.addEventListener("click", () => {
+    openKeysMenu();
+  });
+
+  closeKeysBtn.addEventListener("click", () => {
+    closeKeysMenu();
+  });
+
+  resetKeysBtn.addEventListener("click", () => {
+    LANE_KEYS = DEFAULT_KEY_CODES.map((code) => ({
+      code,
+      label: formatKeyCodeLabel(code),
+    }));
+    listeningLaneIndex = -1;
+    saveLaneKeys(LANE_KEYS);
+    keybindStatusEl.textContent = "Клавиши сброшены на F, G, H, J.";
+    renderKeybindSlots();
+    syncKeybindDisplays();
+  });
+
+  newSongFromMenuBtn.addEventListener("click", () => {
+    openEditorForSong(null);
+  });
+
+  openEditorBtn.addEventListener("click", () => {
+    if (state.mode === "custom" && state.activeCustomSongId) {
+      const current = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
+      openEditorForSong(current);
+    } else {
+      openEditorForSong(null);
+    }
+  });
+
+  soundToggleBtn.addEventListener("click", () => {
+    soundEnabled = !soundEnabled;
+    soundToggleBtn.textContent = soundEnabled ? "Звук: Вкл" : "Звук: Выкл";
+    gameAudio.muted = !soundEnabled;
+    if (window.PianoEditor && window.PianoEditor.setSoundEnabled) {
+      window.PianoEditor.setSoundEnabled(soundEnabled);
+    }
+    if (!soundEnabled) {
+      stopAllHeldVoices();
+    } else {
+      ensureAudioContext();
+    }
+  });
+
+  // Initial render
+  syncKeybindDisplays();
+  resetGameState();
+  state.rafId = requestAnimationFrame(gameLoop);
+})();

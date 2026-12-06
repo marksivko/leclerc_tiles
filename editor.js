@@ -1,0 +1,2221 @@
+(() => {
+  "use strict";
+
+  const CANVAS_WIDTH = 880;
+  const CANVAS_HEIGHT = 160;
+  const RULER_HEIGHT = 28;
+  const TRACK_TOP = 38;
+  const TRACK_BOTTOM = 136;
+  const TRACK_HEIGHT = TRACK_BOTTOM - TRACK_TOP;
+  const EDGE_GRIP_PX = 7;
+  const MIN_DURATION_MS = 60;
+
+  // DOM
+  const songNameInput = document.getElementById("editor-song-name");
+  const saveBtn = document.getElementById("editor-save-btn");
+  const savePlayBtn = document.getElementById("editor-save-play-btn");
+  const backBtn = document.getElementById("editor-back-btn");
+
+  const audioInput = document.getElementById("editor-audio-input");
+  const audioBtn = document.getElementById("editor-audio-btn");
+  const audioRemoveBtn = document.getElementById("editor-audio-remove-btn");
+  const audioStatusEl = document.getElementById("editor-audio-status");
+
+  // BPM recording & inspector DOM
+  const bpmRecordToggleBtn = document.getElementById("bpm-record-toggle-btn");
+  const bpmRecordPadBtn = document.getElementById("bpm-record-pad-btn");
+  const addBpmBeatBtn = document.getElementById("add-bpm-beat-btn");
+  const clearBpmBeatsBtn = document.getElementById("clear-bpm-beats-btn");
+  const bpmRecordStatusEl = document.getElementById("bpm-record-status");
+  const selectedBpmInfoEl = document.getElementById("selected-bpm-info");
+  const bpmCursorInput = document.getElementById("bpm-cursor-input");
+  const cursorZeroBtn = document.getElementById("cursor-zero-btn");
+  const bpmBeatTimeInput = document.getElementById("bpm-beat-time-input");
+  const deleteBpmBeatBtn = document.getElementById("delete-bpm-beat-btn");
+
+  // Note recording DOM
+  const recordToggleBtn = document.getElementById("record-toggle-btn");
+  const recordPadBtn = document.getElementById("record-pad-btn");
+  const recordMetronomeCb = document.getElementById("record-metronome-cb");
+  const recordStatusEl = document.getElementById("record-status");
+
+  // Timeline & snap DOM
+  const previewMetronomeCb = document.getElementById("preview-metronome-cb");
+  const previewToggleBtn = document.getElementById("preview-toggle-btn");
+  const undoBtn = document.getElementById("undo-btn");
+  const addNoteBtn = document.getElementById("add-note-btn");
+  const clearNotesBtn = document.getElementById("clear-notes-btn");
+  const zoomOutBtn = document.getElementById("zoom-out-btn");
+  const zoomInBtn = document.getElementById("zoom-in-btn");
+  const zoomLabelEl = document.getElementById("zoom-label");
+  const snapSelect = document.getElementById("snap-select");
+  const quantizeNotesBtn = document.getElementById("quantize-notes-btn");
+
+  const editorCanvas = document.getElementById("editor-canvas");
+  const ctx = editorCanvas.getContext("2d");
+  const scrollRange = document.getElementById("timeline-scroll");
+
+  // Note inspector DOM
+  const selectedInfoEl = document.getElementById("selected-note-info");
+  const noteStartInput = document.getElementById("note-start-input");
+  const noteEndInput = document.getElementById("note-end-input");
+  const noteDurationInput = document.getElementById("note-duration-input");
+  const deleteNoteBtn = document.getElementById("delete-note-btn");
+
+  const editorState = {
+    isOpen: false,
+    songId: null,
+    notes: [], // Array of { uid, startMs, durationMs } — rhythm only
+    bpmBeats: [], // Array of { uid, timeMs } — first beat of each measure, zero length
+    nextUid: 1,
+    selectedNoteUids: new Set(),
+    selectedBeatUid: null,
+    lastSelectedKind: "note", // "note" | "beat"
+    undoStack: [],
+
+    // Audio file state
+    audioElement: new Audio(),
+    audioObjectUrl: null,
+    audioFileName: null,
+    audioDurationMs: 0,
+    pendingAudioOp: null,
+
+    // Timeline view
+    pxPerSec: 160,
+    scrollMs: 0,
+    cursorMs: 0,
+    snapMode: { type: "none" }, // { type: "none" } | { type: "ms", stepMs } | { type: "bpm", division }
+
+    // Drag interaction
+    drag: null,
+
+    // Live BPM recording (first beat of each measure, punch-in capable)
+    bpmRecordPhase: "idle", // "idle" | "armed" | "recording"
+    bpmRecOriginPerfMs: 0,
+    bpmRecStartMs: 0,
+    bpmRecCurrentMs: 0,
+    bpmSessionBeatUids: new Set(),
+    bpmBeatFlashes: new Map(), // uid -> 0..1
+    lastTickPerfMs: 0,
+
+    // Live 1-button note recording (punch-in capable)
+    recordPhase: "idle", // "idle" | "armed" | "recording"
+    recOriginPerfMs: 0,
+    recOffsetMs: 0,
+    recActiveNote: null,
+    recSessionNoteUids: new Set(),
+    recVoice: null,
+    lastMetronomeScanMs: -1,
+
+    // Preview playback
+    previewing: false,
+    previewOriginPerfMs: 0,
+    previewTimeMs: 0,
+    previewPlayedUids: new Set(),
+    lastPreviewMetronomeScanMs: -1,
+
+    audioCtx: null,
+    rafId: null,
+    callbacks: {
+      onSave: null,
+      onSaveAndPlay: null,
+      onBack: null,
+      isSoundEnabled: () => true,
+    },
+  };
+
+  function clearEditorAudioElement() {
+    editorState.audioElement.pause();
+    editorState.audioElement.removeAttribute("src");
+    editorState.audioElement.load();
+    if (editorState.audioObjectUrl) {
+      URL.revokeObjectURL(editorState.audioObjectUrl);
+      editorState.audioObjectUrl = null;
+    }
+    editorState.audioFileName = null;
+    editorState.audioDurationMs = 0;
+    audioStatusEl.textContent = "Аудиофайл не выбран";
+    audioRemoveBtn.disabled = true;
+  }
+
+  function readAudioDurationMs(url) {
+    return new Promise((resolve) => {
+      const probe = new Audio();
+      probe.preload = "metadata";
+      probe.onloadedmetadata = () => {
+        const ms = Number.isFinite(probe.duration) ? Math.round(probe.duration * 1000) : 0;
+        resolve(ms);
+      };
+      probe.onerror = () => resolve(0);
+      probe.src = url;
+    });
+  }
+
+  async function loadEditorAudioBlob(blob, fileName, knownDurationMs = 0) {
+    clearEditorAudioElement();
+    const url = URL.createObjectURL(blob);
+    editorState.audioObjectUrl = url;
+    editorState.audioFileName = fileName || "audio";
+    editorState.audioElement.src = url;
+    editorState.audioElement.preload = "auto";
+
+    let durationMs = knownDurationMs;
+    if (!durationMs) {
+      durationMs = await readAudioDurationMs(url);
+    }
+    if (editorState.audioObjectUrl !== url) return 0;
+
+    editorState.audioDurationMs = durationMs;
+    const durSuffix = durationMs > 0 ? ` (${(durationMs / 1000).toFixed(1)} с)` : "";
+    audioStatusEl.textContent = `${editorState.audioFileName}${durSuffix}`;
+    audioRemoveBtn.disabled = false;
+    updateScrollBounds();
+    return durationMs;
+  }
+
+  editorState.audioElement.addEventListener("ended", () => {
+    if (editorState.bpmRecordPhase === "recording") {
+      stopBpmRecording();
+    } else if (editorState.recordPhase === "recording") {
+      stopRecording();
+    } else if (editorState.previewing) {
+      stopPreview();
+    }
+  });
+
+  function ensureAudioContext() {
+    if (!editorState.callbacks.isSoundEnabled()) return null;
+    if (!editorState.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) editorState.audioCtx = new AC();
+    }
+    if (editorState.audioCtx && editorState.audioCtx.state === "suspended") {
+      editorState.audioCtx.resume().catch(() => {});
+    }
+    return editorState.audioCtx;
+  }
+
+  function playMetronomeClick(accent = true) {
+    const ac = ensureAudioContext();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(accent ? 1150 : 780, now);
+    osc.frequency.exponentialRampToValueAtTime(accent ? 700 : 500, now + 0.032);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(accent ? 0.28 : 0.16, now + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+
+    osc.connect(gain);
+    gain.connect(ac.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  function startNeutralTone() {
+    const ac = ensureAudioContext();
+    if (!ac) return null;
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(220, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.01);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    return { osc, gain, ac };
+  }
+
+  function stopNeutralTone(voice) {
+    if (!voice) return;
+    const { osc, gain, ac } = voice;
+    const now = ac.currentTime;
+    try {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(Math.max(0.001, gain.gain.value), now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+      osc.stop(now + 0.05);
+    } catch {
+      // ignore if already stopped
+    }
+  }
+
+  // Distinct crisp note sound for timeline preview (clearly different from 1150 Hz metronome click)
+  function playPreviewNoteSound(durationMs) {
+    const ac = ensureAudioContext();
+    if (!ac) return;
+    const durSec = Math.max(0.075, Math.min(1.6, durationMs / 1000));
+    const now = ac.currentTime;
+
+    // Snappy percussive pluck + clean mid-tone sustain so note onset is unmistakable over music
+    const osc = ac.createOscillator();
+    const harm = ac.createOscillator();
+    const gain = ac.createGain();
+    const harmGain = ac.createGain();
+
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(440, now);
+
+    harm.type = "sine";
+    harm.frequency.setValueAtTime(880, now);
+    harmGain.gain.setValueAtTime(0.14, now);
+    harmGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.28, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.12, now + 0.05);
+    if (durSec > 0.12) {
+      gain.gain.setValueAtTime(0.11, now + durSec - 0.04);
+    }
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + durSec);
+
+    osc.connect(gain);
+    harm.connect(harmGain);
+    harmGain.connect(gain);
+    gain.connect(ac.destination);
+
+    osc.start(now);
+    harm.start(now);
+    osc.stop(now + durSec + 0.02);
+    harm.stop(now + 0.08);
+  }
+
+  function makeEditorNotes(rawNotes) {
+    return window.PianoSongs.normalizeNotes(rawNotes || []).map((n) => ({
+      uid: editorState.nextUid++,
+      startMs: n.startMs,
+      durationMs: n.durationMs,
+    }));
+  }
+
+  function makeEditorBpmBeats(rawBeats) {
+    return window.PianoSongs.normalizeBpmBeats(rawBeats || []).map((timeMs) => ({
+      uid: editorState.nextUid++,
+      timeMs,
+    }));
+  }
+
+  function sortNotes() {
+    editorState.notes.sort((a, b) => a.startMs - b.startMs);
+  }
+
+  function sortBpmBeats() {
+    editorState.bpmBeats.sort((a, b) => a.timeMs - b.timeMs);
+  }
+
+  function getSelectedNote() {
+    if (editorState.selectedNoteUids.size !== 1) return null;
+    const onlyUid = editorState.selectedNoteUids.values().next().value;
+    return editorState.notes.find((n) => n.uid === onlyUid) || null;
+  }
+
+  function setSingleSelectedNote(uid) {
+    editorState.selectedNoteUids.clear();
+    if (uid !== null && uid !== undefined) {
+      editorState.selectedNoteUids.add(uid);
+    }
+  }
+
+  function getSelectedBeat() {
+    return editorState.bpmBeats.find((b) => b.uid === editorState.selectedBeatUid) || null;
+  }
+
+  function captureSnapshot() {
+    return {
+      notes: editorState.notes.map((n) => ({
+        uid: n.uid,
+        startMs: n.startMs,
+        durationMs: n.durationMs,
+      })),
+      bpmBeats: editorState.bpmBeats.map((b) => ({
+        uid: b.uid,
+        timeMs: b.timeMs,
+      })),
+      selectedNoteUids: [...editorState.selectedNoteUids],
+      selectedBeatUid: editorState.selectedBeatUid,
+    };
+  }
+
+  function updateUndoButton() {
+    if (undoBtn) {
+      undoBtn.disabled = editorState.undoStack.length === 0;
+    }
+  }
+
+  function pushUndoSnapshot(snapshot) {
+    const snap = snapshot || captureSnapshot();
+    editorState.undoStack.push(snap);
+    if (editorState.undoStack.length > 60) {
+      editorState.undoStack.shift();
+    }
+    updateUndoButton();
+  }
+
+  function performUndo() {
+    if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
+    if (editorState.undoStack.length === 0) return;
+    stopPreview();
+
+    const snap = editorState.undoStack.pop();
+    editorState.notes = snap.notes.map((n) => ({
+      uid: n.uid,
+      startMs: n.startMs,
+      durationMs: n.durationMs,
+    }));
+    editorState.bpmBeats = snap.bpmBeats.map((b) => ({
+      uid: b.uid,
+      timeMs: b.timeMs,
+    }));
+    editorState.selectedNoteUids = new Set(snap.selectedNoteUids || []);
+    editorState.selectedBeatUid = snap.selectedBeatUid || null;
+
+    updateUndoButton();
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+    updateRecordStatus();
+  }
+
+  /**
+   * Snaps a timestamp in ms using either fixed ms grid or fluctuating BPM 1/N division.
+   */
+  function snapValue(ms) {
+    const mode = editorState.snapMode;
+    if (mode.type === "ms") {
+      return Math.max(0, Math.round(ms / mode.stepMs) * mode.stepMs);
+    }
+    if (mode.type === "bpm") {
+      return snapToBpmDivision(ms, mode.division);
+    }
+    return Math.max(0, Math.round(ms));
+  }
+
+  function snapToBpmDivision(ms, division) {
+    const beats = editorState.bpmBeats;
+    if (beats.length < 2) {
+      return Math.max(0, Math.round(ms));
+    }
+
+    if (ms <= beats[0].timeMs) {
+      const barMs = beats[1].timeMs - beats[0].timeMs;
+      if (barMs <= 20) return Math.max(0, Math.round(ms));
+      const step = barMs / division;
+      const k = Math.round((ms - beats[0].timeMs) / step);
+      return Math.max(0, Math.round(beats[0].timeMs + k * step));
+    }
+
+    const lastIdx = beats.length - 1;
+    if (ms >= beats[lastIdx].timeMs) {
+      const barMs = beats[lastIdx].timeMs - beats[lastIdx - 1].timeMs;
+      if (barMs <= 20) return Math.max(0, Math.round(ms));
+      const step = barMs / division;
+      const k = Math.round((ms - beats[lastIdx].timeMs) / step);
+      return Math.max(0, Math.round(beats[lastIdx].timeMs + k * step));
+    }
+
+    for (let i = 0; i < lastIdx; i++) {
+      const b0 = beats[i].timeMs;
+      const b1 = beats[i + 1].timeMs;
+      if (ms >= b0 && ms <= b1) {
+        const barMs = b1 - b0;
+        if (barMs <= 20) return Math.max(0, Math.round(ms));
+        const step = barMs / division;
+        const k = Math.round((ms - b0) / step);
+        return Math.max(0, Math.round(b0 + k * step));
+      }
+    }
+
+    return Math.max(0, Math.round(ms));
+  }
+
+  function getMetronomeTicksForRecording() {
+    return editorState.bpmBeats.map((b) => ({ timeMs: b.timeMs, accent: true }));
+  }
+
+  function getTimelineMaxMs() {
+    let maxEnd = Math.max(8000, editorState.audioDurationMs + 1500);
+    for (const n of editorState.notes) {
+      maxEnd = Math.max(maxEnd, n.startMs + n.durationMs + 2500);
+    }
+    for (const b of editorState.bpmBeats) {
+      maxEnd = Math.max(maxEnd, b.timeMs + 2500);
+    }
+    if (editorState.recActiveNote) {
+      maxEnd = Math.max(maxEnd, editorState.recActiveNote.currentMs + 2500);
+    }
+    return maxEnd;
+  }
+
+  function updateScrollBounds() {
+    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    const maxScroll = Math.max(0, Math.round(getTimelineMaxMs() - visibleMs));
+    scrollRange.max = String(maxScroll);
+    if (editorState.scrollMs > maxScroll) {
+      editorState.scrollMs = maxScroll;
+    }
+    scrollRange.value = String(Math.round(editorState.scrollMs));
+  }
+
+  function msToX(ms) {
+    return ((ms - editorState.scrollMs) / 1000) * editorState.pxPerSec;
+  }
+
+  function xToMs(x) {
+    return editorState.scrollMs + (x / editorState.pxPerSec) * 1000;
+  }
+
+  function getCurrentRecordingMs(nowPerf = performance.now()) {
+    if (editorState.audioObjectUrl && !editorState.audioElement.paused) {
+      return editorState.audioElement.currentTime * 1000;
+    }
+    return editorState.recOffsetMs + (nowPerf - editorState.recOriginPerfMs);
+  }
+
+  function getCurrentBpmRecordingMs(nowPerf = performance.now()) {
+    if (editorState.audioObjectUrl && !editorState.audioElement.paused) {
+      return editorState.audioElement.currentTime * 1000;
+    }
+    return editorState.bpmRecStartMs + (nowPerf - editorState.bpmRecOriginPerfMs);
+  }
+
+  function setCursorMs(ms, ensureVisible = false) {
+    const clamped = Math.max(0, Math.round(Number(ms) || 0));
+    editorState.cursorMs = clamped;
+    bpmCursorInput.value = String(clamped);
+
+    if (ensureVisible) {
+      const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+      if (clamped < editorState.scrollMs || clamped > editorState.scrollMs + visibleMs * 0.9) {
+        editorState.scrollMs = Math.max(0, clamped - visibleMs * 0.2);
+        updateScrollBounds();
+      }
+    }
+  }
+
+  function sweepOldBpmBeatsUpTo(headMs) {
+    const startBound = editorState.bpmRecStartMs - 15;
+    let changed = false;
+    editorState.bpmBeats = editorState.bpmBeats.filter((b) => {
+      if (editorState.bpmSessionBeatUids.has(b.uid)) return true;
+      if (b.timeMs >= startBound && b.timeMs <= headMs) {
+        if (b.uid === editorState.selectedBeatUid) {
+          editorState.selectedBeatUid = null;
+        }
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    if (changed) {
+      syncInspector();
+    }
+  }
+
+  function sweepOldNotesUpTo(headMs) {
+    const startBound = editorState.recOffsetMs - 15;
+    let changed = false;
+    editorState.notes = editorState.notes.filter((n) => {
+      if (editorState.recSessionNoteUids.has(n.uid)) return true;
+      if (n.startMs >= startBound && n.startMs <= headMs) {
+        editorState.selectedNoteUids.delete(n.uid);
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    if (changed) {
+      syncInspector();
+    }
+  }
+
+  function updateBpmStatus() {
+    const count = editorState.bpmBeats.length;
+    if (editorState.bpmRecordPhase === "armed") {
+      bpmRecordStatusEl.textContent = `Ожидание 1-й доли · Ударов: ${count}`;
+    } else if (editorState.bpmRecordPhase === "recording") {
+      const elapsedMs = getCurrentBpmRecordingMs();
+      bpmRecordStatusEl.textContent = `Запись BPM: ${(elapsedMs / 1000).toFixed(2)} с · Ударов: ${count}`;
+    } else {
+      let bpmSummary = "";
+      if (count >= 2) {
+        const spanMs = editorState.bpmBeats[count - 1].timeMs - editorState.bpmBeats[0].timeMs;
+        if (spanMs > 0) {
+          const avgBarSec = spanMs / (count - 1) / 1000;
+          const approxQuarterBpm = Math.round((60 / avgBarSec) * 4);
+          bpmSummary = ` (~${approxQuarterBpm} BPM при 4/4)`;
+        }
+      }
+      bpmRecordStatusEl.textContent = `Ударов BPM: ${count}${bpmSummary}`;
+    }
+  }
+
+  function updateRecordStatus() {
+    const count = editorState.notes.length;
+    if (editorState.recordPhase === "armed") {
+      recordStatusEl.textContent = `Ожидание нажатия · Ноты: ${count}`;
+    } else if (editorState.recordPhase === "recording") {
+      const elapsedMs = getCurrentRecordingMs();
+      recordStatusEl.textContent = `Запись: ${(elapsedMs / 1000).toFixed(2)} с · Ноты: ${count}`;
+    } else {
+      const totalDur = window.PianoSongs.formatDurationSeconds(editorState.notes, editorState.audioDurationMs);
+      recordStatusEl.textContent = `Готово · Ноты: ${count} (${totalDur})`;
+    }
+  }
+
+  function syncInspector() {
+    const selectedCount = editorState.selectedNoteUids.size;
+    const note = getSelectedNote();
+    if (selectedCount === 0) {
+      selectedInfoEl.textContent = "Кликните по ноте или выделите несколько нот рамкой на таймлайне";
+      noteStartInput.value = "";
+      noteEndInput.value = "";
+      noteDurationInput.value = "";
+      noteStartInput.disabled = true;
+      noteEndInput.disabled = true;
+      noteDurationInput.disabled = true;
+      deleteNoteBtn.disabled = true;
+      deleteNoteBtn.textContent = "Удалить ноту";
+    } else if (selectedCount > 1) {
+      selectedInfoEl.textContent = `Выбрано нот: ${selectedCount} — перетаскивайте их вместе на таймлайне`;
+      noteStartInput.value = "";
+      noteEndInput.value = "";
+      noteDurationInput.value = "";
+      noteStartInput.disabled = true;
+      noteEndInput.disabled = true;
+      noteDurationInput.disabled = true;
+      deleteNoteBtn.disabled = false;
+      deleteNoteBtn.textContent = `Удалить ноты (${selectedCount})`;
+    } else if (note) {
+      const idx = editorState.notes.indexOf(note) + 1;
+      selectedInfoEl.textContent = `Нота №${idx} из ${editorState.notes.length}`;
+      noteStartInput.disabled = false;
+      noteEndInput.disabled = false;
+      noteDurationInput.disabled = false;
+      deleteNoteBtn.disabled = false;
+      deleteNoteBtn.textContent = "Удалить ноту";
+      noteStartInput.value = String(note.startMs);
+      noteEndInput.value = String(note.startMs + note.durationMs);
+      noteDurationInput.value = String(note.durationMs);
+    }
+
+    const beat = getSelectedBeat();
+    if (!beat) {
+      selectedBpmInfoEl.textContent =
+        "Кликните по маркеру удара на линейке, чтобы изменить позицию, или по пустому месту — чтобы поставить курсор";
+      bpmBeatTimeInput.value = "";
+      bpmBeatTimeInput.disabled = true;
+      deleteBpmBeatBtn.disabled = true;
+    } else {
+      const bIdx = editorState.bpmBeats.indexOf(beat) + 1;
+      selectedBpmInfoEl.textContent = `Удар BPM №${bIdx} из ${editorState.bpmBeats.length} (без длины)`;
+      bpmBeatTimeInput.disabled = false;
+      deleteBpmBeatBtn.disabled = false;
+      bpmBeatTimeInput.value = String(beat.timeMs);
+    }
+  }
+
+  function stopPreview() {
+    editorState.previewing = false;
+    editorState.previewTimeMs = 0;
+    editorState.previewPlayedUids.clear();
+    if (editorState.audioObjectUrl && editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
+      editorState.audioElement.pause();
+      editorState.audioElement.currentTime = editorState.cursorMs / 1000;
+    }
+    previewToggleBtn.textContent = "Прослушать";
+  }
+
+  function startPreview() {
+    if (editorState.notes.length === 0 && !editorState.audioObjectUrl && editorState.bpmBeats.length === 0) {
+      return;
+    }
+    stopRecording();
+    stopBpmRecording();
+    ensureAudioContext();
+    const startFromMs = editorState.cursorMs;
+    editorState.previewing = true;
+    editorState.previewOriginPerfMs = performance.now() - startFromMs;
+    editorState.previewTimeMs = startFromMs;
+    editorState.lastPreviewMetronomeScanMs = startFromMs - 1;
+    editorState.previewPlayedUids.clear();
+    for (const n of editorState.notes) {
+      if (n.startMs < startFromMs - 20) {
+        editorState.previewPlayedUids.add(n.uid);
+      }
+    }
+    previewToggleBtn.textContent = "Стоп";
+
+    if (editorState.audioObjectUrl) {
+      const canPlayAudio =
+        editorState.audioDurationMs === 0 || startFromMs < editorState.audioDurationMs - 50;
+      if (canPlayAudio) {
+        editorState.audioElement.currentTime = startFromMs / 1000;
+        editorState.audioElement.volume = editorState.callbacks.isSoundEnabled() ? 1 : 0;
+        editorState.audioElement.play().catch(() => {});
+      }
+    }
+  }
+
+  // BPM Recording (1st beat of each bar, supports punch-in from cursorMs)
+  function startBpmRecording() {
+    stopPreview();
+    stopRecording();
+    ensureAudioContext();
+    if (document.activeElement && document.activeElement.blur) {
+      document.activeElement.blur();
+    }
+
+    const startMs = editorState.cursorMs;
+    pushUndoSnapshot();
+    editorState.bpmRecStartMs = startMs;
+    editorState.bpmRecCurrentMs = startMs;
+    editorState.bpmSessionBeatUids = new Set();
+
+    // Ensure timeline view shows the punch-in cursor
+    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    if (startMs < editorState.scrollMs || startMs > editorState.scrollMs + visibleMs * 0.8) {
+      editorState.scrollMs = Math.max(0, startMs - visibleMs * 0.2);
+    }
+
+    bpmRecordToggleBtn.textContent = "Стоп запись BPM";
+    bpmRecordToggleBtn.classList.add("btn-recording-on");
+    bpmRecordPadBtn.disabled = false;
+
+    const canPlayAudio =
+      Boolean(editorState.audioObjectUrl) &&
+      (editorState.audioDurationMs === 0 || startMs < editorState.audioDurationMs - 50);
+
+    if (canPlayAudio) {
+      editorState.bpmRecordPhase = "recording";
+      editorState.bpmRecOriginPerfMs = performance.now();
+      editorState.audioElement.currentTime = startMs / 1000;
+      editorState.audioElement.volume = editorState.callbacks.isSoundEnabled() ? 1 : 0;
+      editorState.audioElement.play().catch(() => {});
+    } else {
+      editorState.bpmRecordPhase = "armed";
+    }
+
+    updateBpmStatus();
+    updateScrollBounds();
+  }
+
+  function stopBpmRecording() {
+    if (editorState.bpmRecordPhase === "recording") {
+      const stopMs = Math.max(editorState.bpmRecStartMs, Math.round(getCurrentBpmRecordingMs()));
+      sweepOldBpmBeatsUpTo(stopMs);
+      setCursorMs(stopMs);
+    }
+    if (editorState.audioObjectUrl && editorState.recordPhase === "idle") {
+      editorState.audioElement.pause();
+      editorState.audioElement.currentTime = editorState.cursorMs / 1000;
+    }
+    editorState.bpmSessionBeatUids.clear();
+    editorState.bpmRecordPhase = "idle";
+    bpmRecordToggleBtn.textContent = "Начать запись BPM";
+    bpmRecordToggleBtn.classList.remove("btn-recording-on");
+    bpmRecordPadBtn.classList.remove("active");
+    bpmRecordPadBtn.disabled = true;
+    updateBpmStatus();
+  }
+
+  function handleBpmPressDown() {
+    if (editorState.bpmRecordPhase === "idle") return;
+
+    const nowPerf = performance.now();
+    if (editorState.bpmRecordPhase === "armed") {
+      editorState.bpmRecOriginPerfMs = nowPerf;
+      editorState.bpmRecordPhase = "recording";
+    }
+
+    const timeMs = Math.max(0, Math.round(getCurrentBpmRecordingMs(nowPerf)));
+    editorState.bpmRecCurrentMs = timeMs;
+    sweepOldBpmBeatsUpTo(timeMs);
+
+    const beat = {
+      uid: editorState.nextUid++,
+      timeMs,
+    };
+    editorState.bpmSessionBeatUids.add(beat.uid);
+    editorState.bpmBeatFlashes.set(beat.uid, 1);
+    editorState.bpmBeats.push(beat);
+    sortBpmBeats();
+    editorState.selectedBeatUid = beat.uid;
+    editorState.lastSelectedKind = "beat";
+
+    playMetronomeClick(true);
+    bpmRecordPadBtn.classList.add("active");
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+  }
+
+  function handleBpmPressUp() {
+    bpmRecordPadBtn.classList.remove("active");
+  }
+
+  // Note Recording (supports punch-in from cursorMs, overwriting only notes inside the recorded span)
+  function startRecording() {
+    stopPreview();
+    stopBpmRecording();
+    ensureAudioContext();
+    if (document.activeElement && document.activeElement.blur) {
+      document.activeElement.blur();
+    }
+
+    const startMs = editorState.cursorMs;
+    pushUndoSnapshot();
+    editorState.recActiveNote = null;
+    editorState.recOffsetMs = startMs;
+    editorState.recSessionNoteUids = new Set();
+
+    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    if (startMs < editorState.scrollMs || startMs > editorState.scrollMs + visibleMs * 0.8) {
+      editorState.scrollMs = Math.max(0, startMs - visibleMs * 0.2);
+    }
+
+    recordToggleBtn.textContent = "Стоп запись";
+    recordToggleBtn.classList.add("btn-recording-on");
+    recordPadBtn.disabled = false;
+
+    const canPlayAudio =
+      Boolean(editorState.audioObjectUrl) &&
+      (editorState.audioDurationMs === 0 || startMs < editorState.audioDurationMs - 50);
+    const shouldStartImmediately = canPlayAudio || editorState.bpmBeats.length > 0;
+
+    if (shouldStartImmediately) {
+      editorState.recordPhase = "recording";
+      editorState.recOriginPerfMs = performance.now();
+      editorState.lastMetronomeScanMs = startMs - 1;
+
+      if (canPlayAudio) {
+        editorState.audioElement.currentTime = startMs / 1000;
+        editorState.audioElement.volume = editorState.callbacks.isSoundEnabled() ? 1 : 0;
+        editorState.audioElement.play().catch(() => {});
+      }
+    } else {
+      editorState.recordPhase = "armed";
+      editorState.lastMetronomeScanMs = startMs - 1;
+    }
+
+    updateRecordStatus();
+    updateScrollBounds();
+  }
+
+  function commitActiveRecordedNote(releaseMs) {
+    if (!editorState.recActiveNote) return;
+    const startMs = Math.max(0, Math.round(editorState.recActiveNote.startMs));
+    const durationMs = Math.max(MIN_DURATION_MS, Math.round(releaseMs - startMs));
+    const note = {
+      uid: editorState.nextUid++,
+      startMs,
+      durationMs,
+    };
+    editorState.recSessionNoteUids.add(note.uid);
+    editorState.notes.push(note);
+    sortNotes();
+    setSingleSelectedNote(note.uid);
+    editorState.lastSelectedKind = "note";
+    editorState.recActiveNote = null;
+    stopNeutralTone(editorState.recVoice);
+    editorState.recVoice = null;
+    recordPadBtn.classList.remove("active");
+    syncInspector();
+    updateScrollBounds();
+  }
+
+  function stopRecording() {
+    if (editorState.recordPhase === "recording") {
+      const stopMs = Math.max(editorState.recOffsetMs, Math.round(getCurrentRecordingMs()));
+      if (editorState.recActiveNote) {
+        commitActiveRecordedNote(stopMs);
+      }
+      sweepOldNotesUpTo(stopMs);
+      setCursorMs(stopMs);
+    }
+    if (editorState.audioObjectUrl && editorState.bpmRecordPhase === "idle") {
+      editorState.audioElement.pause();
+      editorState.audioElement.currentTime = editorState.cursorMs / 1000;
+    }
+    editorState.recSessionNoteUids.clear();
+    stopNeutralTone(editorState.recVoice);
+    editorState.recVoice = null;
+    editorState.recActiveNote = null;
+    editorState.recordPhase = "idle";
+    recordToggleBtn.textContent = "Начать запись";
+    recordToggleBtn.classList.remove("btn-recording-on");
+    recordPadBtn.classList.remove("active");
+    recordPadBtn.disabled = true;
+    updateRecordStatus();
+  }
+
+  function handleRecordPressDown() {
+    if (editorState.recordPhase === "idle") return;
+    if (editorState.recActiveNote) return;
+
+    const nowPerf = performance.now();
+    if (editorState.recordPhase === "armed") {
+      editorState.recOriginPerfMs = nowPerf;
+      editorState.recordPhase = "recording";
+      editorState.lastMetronomeScanMs = editorState.recOffsetMs - 1;
+      syncInspector();
+    }
+
+    const currentMs = getCurrentRecordingMs(nowPerf);
+    sweepOldNotesUpTo(currentMs);
+    editorState.recActiveNote = {
+      startMs: currentMs,
+      currentMs,
+    };
+
+    if (!editorState.audioObjectUrl) {
+      editorState.recVoice = startNeutralTone();
+    }
+    recordPadBtn.classList.add("active");
+  }
+
+  function handleRecordPressUp() {
+    if (editorState.recordPhase !== "recording" || !editorState.recActiveNote) return;
+    commitActiveRecordedNote(getCurrentRecordingMs());
+  }
+
+  function renderTimeline() {
+    if (!editorState.isOpen) return;
+
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+    const startSec = Math.floor(editorState.scrollMs / 1000);
+    const endSec = Math.ceil((editorState.scrollMs + visibleMs) / 1000);
+
+    // 1. Optional snap grid lines
+    if (editorState.snapMode.type === "ms") {
+      const gridStepMs = editorState.snapMode.stepMs;
+      const firstGrid = Math.floor(editorState.scrollMs / gridStepMs) * gridStepMs;
+      ctx.strokeStyle = "#141414";
+      ctx.lineWidth = 1;
+      for (let t = firstGrid; t <= editorState.scrollMs + visibleMs; t += gridStepMs) {
+        const x = Math.round(msToX(t)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, TRACK_TOP);
+        ctx.lineTo(x, TRACK_BOTTOM);
+        ctx.stroke();
+      }
+    } else if (editorState.snapMode.type === "bpm" && editorState.bpmBeats.length >= 2) {
+      const div = editorState.snapMode.division;
+      ctx.strokeStyle = "#1c1c1c";
+      ctx.lineWidth = 1;
+      for (let i = 0; i < editorState.bpmBeats.length - 1; i++) {
+        const b0 = editorState.bpmBeats[i].timeMs;
+        const b1 = editorState.bpmBeats[i + 1].timeMs;
+        const barMs = b1 - b0;
+        if (barMs <= 20) continue;
+        for (let k = 1; k < div; k++) {
+          const sx = msToX(b0 + (k * barMs) / div);
+          if (sx < -5 || sx > CANVAS_WIDTH + 5) continue;
+          ctx.beginPath();
+          ctx.moveTo(Math.round(sx) + 0.5, TRACK_TOP);
+          ctx.lineTo(Math.round(sx) + 0.5, TRACK_BOTTOM);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 2. Ruler & second markers
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillRect(0, 0, CANVAS_WIDTH, RULER_HEIGHT);
+    ctx.fillStyle = "#333333";
+    ctx.fillRect(0, RULER_HEIGHT, CANVAS_WIDTH, 1);
+
+    ctx.font = "500 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+
+    for (let s = startSec; s <= endSec; s++) {
+      const x = msToX(s * 1000);
+      ctx.strokeStyle = "#202020";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x) + 0.5, RULER_HEIGHT);
+      ctx.lineTo(Math.round(x) + 0.5, TRACK_BOTTOM);
+      ctx.stroke();
+
+      ctx.fillStyle = "#737373";
+      ctx.fillText(`${s} с`, x + 4, RULER_HEIGHT / 2);
+    }
+
+    // Audio duration boundary
+    if (editorState.audioDurationMs > 0) {
+      const endAudioX = msToX(editorState.audioDurationMs);
+      if (endAudioX >= 0 && endAudioX <= CANVAS_WIDTH) {
+        ctx.save();
+        ctx.strokeStyle = "#525252";
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(endAudioX, TRACK_TOP);
+        ctx.lineTo(endAudioX, TRACK_BOTTOM);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 3. Single horizontal rhythm lane borders
+    ctx.strokeStyle = "#333333";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, TRACK_TOP + 0.5, CANVAS_WIDTH - 1, TRACK_HEIGHT - 1);
+
+    // 3b. Active punch-in recording region highlight (BPM or Note recording)
+    const isBpmRec = editorState.bpmRecordPhase === "recording" || editorState.bpmRecordPhase === "armed";
+    const isNoteRec = editorState.recordPhase === "recording" || editorState.recordPhase === "armed";
+    if (isBpmRec || isNoteRec) {
+      const recStart = isBpmRec ? editorState.bpmRecStartMs : editorState.recOffsetMs;
+      const recHead = isBpmRec
+        ? editorState.bpmRecordPhase === "recording"
+          ? getCurrentBpmRecordingMs()
+          : editorState.bpmRecStartMs
+        : editorState.recordPhase === "recording"
+          ? getCurrentRecordingMs()
+          : editorState.recOffsetMs;
+      const startX = msToX(recStart);
+      const headX = msToX(recHead);
+      const bandLeft = Math.max(0, Math.min(startX, headX));
+      const bandRight = Math.min(CANVAS_WIDTH, Math.max(startX, headX));
+
+      if (bandRight > bandLeft) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.09)";
+        ctx.fillRect(bandLeft, TRACK_TOP, bandRight - bandLeft, TRACK_HEIGHT);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bandLeft, 0, bandRight - bandLeft, 3);
+      }
+
+      if (startX >= -2 && startX <= CANVAS_WIDTH + 2) {
+        ctx.save();
+        ctx.strokeStyle = "#a3a3a3";
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(startX) + 0.5, RULER_HEIGHT);
+        ctx.lineTo(Math.round(startX) + 0.5, CANVAS_HEIGHT);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 4. Recorded BPM Beats (background vertical lines across the track + ruler marker, no duration)
+    for (let i = 0; i < editorState.bpmBeats.length; i++) {
+      const beat = editorState.bpmBeats[i];
+      const bx = msToX(beat.timeMs);
+      if (bx < -20 || bx > CANVAS_WIDTH + 20) continue;
+
+      const isSelected = beat.uid === editorState.selectedBeatUid;
+      const flash = editorState.bpmBeatFlashes.get(beat.uid) || 0;
+      const lineX = Math.round(bx) + 0.5;
+
+      if (flash > 0) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${flash * 0.22})`;
+        ctx.fillRect(bx - 5, RULER_HEIGHT, 10, CANVAS_HEIGHT - RULER_HEIGHT);
+      }
+
+      // Vertical beat line on background
+      ctx.strokeStyle = flash > 0.2 || isSelected ? "#ffffff" : "#595959";
+      ctx.lineWidth = isSelected || flash > 0.3 ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(lineX, RULER_HEIGHT);
+      ctx.lineTo(lineX, CANVAS_HEIGHT);
+      ctx.stroke();
+
+      // Top beat marker box in ruler (clickable handle for moving position)
+      const label = `${i + 1}`;
+      const boxW = Math.max(18, label.length * 7 + 8);
+      ctx.fillStyle = isSelected ? "#ffffff" : "#262626";
+      ctx.fillRect(bx - boxW / 2, 3, boxW, RULER_HEIGHT - 6);
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#737373";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - boxW / 2 + 0.5, 3.5, boxW - 1, RULER_HEIGHT - 7);
+
+      ctx.fillStyle = isSelected ? "#000000" : "#ffffff";
+      ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, bx, RULER_HEIGHT / 2 + 0.5);
+    }
+
+    // 5. Note blocks (drawn on top of BPM lines)
+    const noteY = TRACK_TOP + 18;
+    const noteH = TRACK_HEIGHT - 36;
+
+    for (const note of editorState.notes) {
+      const x = msToX(note.startMs);
+      const rawW = (note.durationMs / 1000) * editorState.pxPerSec;
+      const w = Math.max(5, rawW);
+      if (x + w < -10 || x > CANVAS_WIDTH + 10) continue;
+
+      const isSelected = editorState.selectedNoteUids.has(note.uid);
+
+      ctx.fillStyle = isSelected ? "#ffffff" : "#d4d4d4";
+      ctx.fillRect(x, noteY, w, noteH);
+
+      if (isSelected) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 2, noteY - 2, w + 4, noteH + 4);
+
+        if (editorState.selectedNoteUids.size === 1) {
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(x + 1, noteY + 8, 2, noteH - 16);
+          if (w >= 10) {
+            ctx.fillRect(x + w - 3, noteY + 8, 2, noteH - 16);
+          }
+        }
+      } else {
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, noteY + 0.5, Math.max(1, w - 1), noteH - 1);
+      }
+    }
+
+    // 5b. Marquee box selection overlay
+    if (editorState.drag && editorState.drag.type === "marquee" && editorState.drag.moved) {
+      const mx1 = Math.min(editorState.drag.startX, editorState.drag.currentX);
+      const mx2 = Math.max(editorState.drag.startX, editorState.drag.currentX);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.fillRect(mx1, TRACK_TOP + 2, mx2 - mx1, TRACK_HEIGHT - 4);
+      ctx.save();
+      ctx.strokeStyle = "#ffffff";
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx1 + 0.5, TRACK_TOP + 2.5, Math.max(1, mx2 - mx1 - 1), TRACK_HEIGHT - 5);
+      ctx.restore();
+    }
+
+    // 6. Active held note during recording
+    if (editorState.recordPhase === "recording" && editorState.recActiveNote) {
+      const x = msToX(editorState.recActiveNote.startMs);
+      const dur = Math.max(20, editorState.recActiveNote.currentMs - editorState.recActiveNote.startMs);
+      const w = Math.max(5, (dur / 1000) * editorState.pxPerSec);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x, noteY, w, noteH);
+      ctx.strokeStyle = "#999999";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 1, noteY - 1, w + 2, noteH + 2);
+    }
+
+    // 7. Playhead / Start cursor
+    if (editorState.bpmRecordPhase === "recording" || editorState.bpmRecordPhase === "armed") {
+      const headMs =
+        editorState.bpmRecordPhase === "recording"
+          ? getCurrentBpmRecordingMs()
+          : editorState.bpmRecStartMs;
+      const hx = msToX(headMs);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(hx - 1, 0, 2, CANVAS_HEIGHT);
+
+      const badgeText =
+        editorState.bpmRecordPhase === "armed"
+          ? `СТАРТ ${(headMs / 1000).toFixed(2)}с`
+          : `BPM ${(headMs / 1000).toFixed(2)}с`;
+      const bw = 78;
+      const bxClamped = Math.max(2, Math.min(CANVAS_WIDTH - bw - 2, hx + 4));
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(bxClamped, 4, bw, 18);
+      ctx.fillStyle = "#000000";
+      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeText, bxClamped + bw / 2, 13);
+    } else if (editorState.recordPhase === "recording" || editorState.recordPhase === "armed") {
+      const headMs =
+        editorState.recordPhase === "recording"
+          ? getCurrentRecordingMs()
+          : editorState.recOffsetMs;
+      const hx = msToX(headMs);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(hx - 1, 0, 2, CANVAS_HEIGHT);
+
+      const badgeText =
+        editorState.recordPhase === "armed"
+          ? `СТАРТ ${(headMs / 1000).toFixed(2)}с`
+          : `ЗАП ${(headMs / 1000).toFixed(2)}с`;
+      const bw = 78;
+      const bxClamped = Math.max(2, Math.min(CANVAS_WIDTH - bw - 2, hx + 4));
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(bxClamped, 4, bw, 18);
+      ctx.fillStyle = "#000000";
+      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeText, bxClamped + bw / 2, 13);
+    } else if (editorState.previewing) {
+      const hx = msToX(editorState.previewTimeMs);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(hx - 1, RULER_HEIGHT, 2, CANVAS_HEIGHT - RULER_HEIGHT);
+    } else {
+      // Idle start/punch-in cursor
+      const cx = msToX(editorState.cursorMs);
+      if (cx >= -4 && cx <= CANVAS_WIDTH + 4) {
+        ctx.save();
+        ctx.strokeStyle = "#ffffff";
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(cx) + 0.5, RULER_HEIGHT);
+        ctx.lineTo(Math.round(cx) + 0.5, CANVAS_HEIGHT);
+        ctx.stroke();
+        ctx.restore();
+
+        // Downward triangle marker at top of ruler
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.moveTo(cx - 6, 0);
+        ctx.lineTo(cx + 6, 0);
+        ctx.lineTo(cx, 9);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  function tickEditor(nowPerf) {
+    const dt = editorState.lastTickPerfMs
+      ? Math.min(0.1, Math.max(0, (nowPerf - editorState.lastTickPerfMs) / 1000))
+      : 0.016;
+    editorState.lastTickPerfMs = nowPerf;
+
+    if (editorState.isOpen) {
+      for (const [uid, val] of editorState.bpmBeatFlashes.entries()) {
+        const nextVal = val - dt * 2.6;
+        if (nextVal <= 0) {
+          editorState.bpmBeatFlashes.delete(uid);
+        } else {
+          editorState.bpmBeatFlashes.set(uid, nextVal);
+        }
+      }
+
+      if (editorState.bpmRecordPhase === "recording") {
+        const currentMs = getCurrentBpmRecordingMs(nowPerf);
+        editorState.bpmRecCurrentMs = currentMs;
+        sweepOldBpmBeatsUpTo(currentMs);
+
+        const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+        if (currentMs > editorState.scrollMs + visibleMs * 0.8) {
+          editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.8);
+          updateScrollBounds();
+        }
+        updateBpmStatus();
+      } else if (editorState.recordPhase === "recording") {
+        const currentMs = getCurrentRecordingMs(nowPerf);
+        sweepOldNotesUpTo(currentMs);
+        if (editorState.recActiveNote) {
+          editorState.recActiveNote.currentMs = currentMs;
+        }
+
+        // Play metronome ticks while recording notes if enabled and BPM beats exist
+        if (recordMetronomeCb.checked && editorState.bpmBeats.length > 0) {
+          const ticks = getMetronomeTicksForRecording();
+          for (const tick of ticks) {
+            if (tick.timeMs > editorState.lastMetronomeScanMs && tick.timeMs <= currentMs) {
+              playMetronomeClick(tick.accent);
+            }
+          }
+        }
+        editorState.lastMetronomeScanMs = currentMs;
+
+        const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+        if (currentMs > editorState.scrollMs + visibleMs * 0.8) {
+          editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.8);
+          updateScrollBounds();
+        }
+        updateRecordStatus();
+      } else if (editorState.previewing) {
+        const currentMs =
+          editorState.audioObjectUrl && !editorState.audioElement.paused
+            ? editorState.audioElement.currentTime * 1000
+            : nowPerf - editorState.previewOriginPerfMs;
+        editorState.previewTimeMs = currentMs;
+
+        for (const note of editorState.notes) {
+          if (!editorState.previewPlayedUids.has(note.uid) && currentMs >= note.startMs) {
+            editorState.previewPlayedUids.add(note.uid);
+            playPreviewNoteSound(note.durationMs);
+          }
+        }
+
+        if (previewMetronomeCb.checked && editorState.bpmBeats.length > 0) {
+          const ticks = getMetronomeTicksForRecording();
+          for (const tick of ticks) {
+            if (tick.timeMs > editorState.lastPreviewMetronomeScanMs && tick.timeMs <= currentMs) {
+              playMetronomeClick(tick.accent);
+            }
+          }
+        }
+        editorState.lastPreviewMetronomeScanMs = currentMs;
+
+        const visibleMs = (CANVAS_WIDTH / editorState.pxPerSec) * 1000;
+        if (currentMs > editorState.scrollMs + visibleMs * 0.85) {
+          editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.2);
+          updateScrollBounds();
+        }
+
+        let maxEnd = editorState.audioDurationMs;
+        for (const n of editorState.notes) {
+          maxEnd = Math.max(maxEnd, n.startMs + n.durationMs);
+        }
+        for (const b of editorState.bpmBeats) {
+          maxEnd = Math.max(maxEnd, b.timeMs);
+        }
+        if (currentMs > maxEnd + 250 && (!editorState.audioObjectUrl || editorState.audioElement.ended)) {
+          stopPreview();
+        }
+      }
+
+      renderTimeline();
+      editorState.rafId = requestAnimationFrame(tickEditor);
+    } else {
+      editorState.rafId = null;
+    }
+  }
+
+  function getCanvasLocalCoords(event) {
+    const rect = editorCanvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH,
+      y: ((event.clientY - rect.top) / rect.height) * CANVAS_HEIGHT,
+    };
+  }
+
+  function hitTestBeat(canvasX, canvasY, allowTrackArea) {
+    if (!allowTrackArea && canvasY > RULER_HEIGHT + 10 && canvasY < TRACK_BOTTOM - 4) {
+      return null;
+    }
+
+    const ordered = [...editorState.bpmBeats].sort((a, b) => {
+      if (a.uid === editorState.selectedBeatUid) return 1;
+      if (b.uid === editorState.selectedBeatUid) return -1;
+      return a.timeMs - b.timeMs;
+    });
+
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const beat = ordered[i];
+      const bx = msToX(beat.timeMs);
+      if (Math.abs(canvasX - bx) <= 10) {
+        return beat;
+      }
+    }
+    return null;
+  }
+
+  function hitTestNote(canvasX, canvasY) {
+    const noteY = TRACK_TOP + 18;
+    const noteH = TRACK_HEIGHT - 36;
+    if (canvasY < noteY - 6 || canvasY > noteY + noteH + 6) return null;
+
+    const ordered = [...editorState.notes].sort((a, b) => {
+      const aSel = editorState.selectedNoteUids.has(a.uid) ? 1 : 0;
+      const bSel = editorState.selectedNoteUids.has(b.uid) ? 1 : 0;
+      if (aSel !== bSel) return aSel - bSel;
+      return a.startMs - b.startMs;
+    });
+
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const note = ordered[i];
+      const x = msToX(note.startMs);
+      const w = Math.max(5, (note.durationMs / 1000) * editorState.pxPerSec);
+      if (canvasX >= x - 5 && canvasX <= x + w + 5) {
+        if (canvasX <= x + EDGE_GRIP_PX && w >= 12) {
+          return { note, mode: "resize-left" };
+        }
+        if (canvasX >= x + w - EDGE_GRIP_PX) {
+          return { note, mode: "resize-right" };
+        }
+        return { note, mode: "move" };
+      }
+    }
+    return null;
+  }
+
+  // Timeline mouse interactions
+  editorCanvas.addEventListener("pointerdown", (event) => {
+    if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
+    const { x, y } = getCanvasLocalCoords(event);
+
+    // 1. Check BPM beat handle in ruler or below track first
+    const rulerBeat = hitTestBeat(x, y, false);
+    if (rulerBeat) {
+      editorState.selectedBeatUid = rulerBeat.uid;
+      editorState.lastSelectedKind = "beat";
+      syncInspector();
+      editorCanvas.setPointerCapture(event.pointerId);
+      editorState.drag = {
+        type: "move-beat",
+        uid: rulerBeat.uid,
+        startClientX: event.clientX,
+        origTimeMs: rulerBeat.timeMs,
+        preSnapshot: captureSnapshot(),
+        changed: false,
+      };
+      return;
+    }
+
+    // 2. Check Note block
+    const hitNote = hitTestNote(x, y);
+    if (hitNote) {
+      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+      if (additive) {
+        if (editorState.selectedNoteUids.has(hitNote.note.uid)) {
+          editorState.selectedNoteUids.delete(hitNote.note.uid);
+        } else {
+          editorState.selectedNoteUids.add(hitNote.note.uid);
+        }
+        editorState.lastSelectedKind = "note";
+        syncInspector();
+        return;
+      }
+
+      const isAlreadyInMultiSelection =
+        editorState.selectedNoteUids.has(hitNote.note.uid) && editorState.selectedNoteUids.size > 1;
+
+      if (isAlreadyInMultiSelection && hitNote.mode === "move") {
+        editorState.lastSelectedKind = "note";
+        syncInspector();
+        editorCanvas.setPointerCapture(event.pointerId);
+        const origItems = [];
+        let minOrigStartMs = Infinity;
+        for (const n of editorState.notes) {
+          if (editorState.selectedNoteUids.has(n.uid)) {
+            origItems.push({ uid: n.uid, origStartMs: n.startMs });
+            minOrigStartMs = Math.min(minOrigStartMs, n.startMs);
+          }
+        }
+        editorState.drag = {
+          type: "move-group",
+          primaryOrigStartMs: hitNote.note.startMs,
+          minOrigStartMs,
+          origItems,
+          startClientX: event.clientX,
+          preSnapshot: captureSnapshot(),
+          changed: false,
+        };
+        return;
+      }
+
+      setSingleSelectedNote(hitNote.note.uid);
+      editorState.lastSelectedKind = "note";
+      syncInspector();
+      editorCanvas.setPointerCapture(event.pointerId);
+      editorState.drag = {
+        type: hitNote.mode,
+        uid: hitNote.note.uid,
+        startClientX: event.clientX,
+        origStartMs: hitNote.note.startMs,
+        origDurationMs: hitNote.note.durationMs,
+        preSnapshot: captureSnapshot(),
+        changed: false,
+      };
+      return;
+    }
+
+    // 3. Fallback: check BPM vertical line inside track if empty space clicked
+    const trackBeat = hitTestBeat(x, y, true);
+    if (trackBeat) {
+      editorState.selectedBeatUid = trackBeat.uid;
+      editorState.lastSelectedKind = "beat";
+      syncInspector();
+      editorCanvas.setPointerCapture(event.pointerId);
+      editorState.drag = {
+        type: "move-beat",
+        uid: trackBeat.uid,
+        startClientX: event.clientX,
+        origTimeMs: trackBeat.timeMs,
+        preSnapshot: captureSnapshot(),
+        changed: false,
+      };
+      return;
+    }
+
+    // 4. Empty track area -> start marquee selection (falls back to setting cursor on simple click)
+    if (y >= TRACK_TOP && y <= TRACK_BOTTOM) {
+      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+      editorCanvas.setPointerCapture(event.pointerId);
+      editorState.drag = {
+        type: "marquee",
+        startX: x,
+        startY: y,
+        currentX: x,
+        currentY: y,
+        additive,
+        baseSelected: additive ? new Set(editorState.selectedNoteUids) : new Set(),
+        moved: false,
+      };
+      return;
+    }
+
+    editorState.selectedNoteUids.clear();
+    editorState.selectedBeatUid = null;
+    setCursorMs(xToMs(x));
+    syncInspector();
+  });
+
+  editorCanvas.addEventListener("pointermove", (event) => {
+    const rect = editorCanvas.getBoundingClientRect();
+    const scaleX = CANVAS_WIDTH / rect.width;
+
+    if (editorState.drag) {
+      if (editorState.drag.type === "marquee") {
+        const { x, y } = getCanvasLocalCoords(event);
+        editorState.drag.currentX = x;
+        editorState.drag.currentY = y;
+        if (Math.abs(x - editorState.drag.startX) > 4 || Math.abs(y - editorState.drag.startY) > 4) {
+          editorState.drag.moved = true;
+          const minX = Math.min(editorState.drag.startX, x);
+          const maxX = Math.max(editorState.drag.startX, x);
+          const nextSel = new Set(editorState.drag.baseSelected);
+          for (const note of editorState.notes) {
+            const nx1 = msToX(note.startMs);
+            const nw = Math.max(5, (note.durationMs / 1000) * editorState.pxPerSec);
+            const nx2 = nx1 + nw;
+            if (nx2 >= minX && nx1 <= maxX) {
+              nextSel.add(note.uid);
+            }
+          }
+          editorState.selectedNoteUids = nextSel;
+          editorState.lastSelectedKind = "note";
+          syncInspector();
+        }
+        return;
+      }
+
+      const dxCanvas = (event.clientX - editorState.drag.startClientX) * scaleX;
+      const dMs = (dxCanvas / editorState.pxPerSec) * 1000;
+
+      if (editorState.drag.type === "move-beat") {
+        const beat = editorState.bpmBeats.find((b) => b.uid === editorState.drag.uid);
+        if (!beat) return;
+        const nextMs = Math.max(0, Math.round(editorState.drag.origTimeMs + dMs));
+        if (nextMs !== beat.timeMs) {
+          beat.timeMs = nextMs;
+          editorState.drag.changed = true;
+          syncInspector();
+          updateBpmStatus();
+          updateScrollBounds();
+        }
+        return;
+      }
+
+      if (editorState.drag.type === "move-group") {
+        const snappedPrimary = snapValue(editorState.drag.primaryOrigStartMs + dMs);
+        let deltaMs = snappedPrimary - editorState.drag.primaryOrigStartMs;
+        if (editorState.drag.minOrigStartMs + deltaMs < 0) {
+          deltaMs = -editorState.drag.minOrigStartMs;
+        }
+        const byUid = new Map(editorState.notes.map((n) => [n.uid, n]));
+        for (const item of editorState.drag.origItems) {
+          const n = byUid.get(item.uid);
+          if (!n) continue;
+          const nextStart = Math.max(0, Math.round(item.origStartMs + deltaMs));
+          if (nextStart !== n.startMs) {
+            n.startMs = nextStart;
+            editorState.drag.changed = true;
+          }
+        }
+        if (editorState.drag.changed) {
+          syncInspector();
+          updateScrollBounds();
+          updateRecordStatus();
+        }
+        return;
+      }
+
+      const note = editorState.notes.find((n) => n.uid === editorState.drag.uid);
+      if (!note) return;
+
+      const prevStart = note.startMs;
+      const prevDuration = note.durationMs;
+
+      if (editorState.drag.type === "move") {
+        note.startMs = Math.max(0, snapValue(editorState.drag.origStartMs + dMs));
+      } else if (editorState.drag.type === "resize-right") {
+        const newEnd = snapValue(editorState.drag.origStartMs + editorState.drag.origDurationMs + dMs);
+        note.durationMs = Math.max(MIN_DURATION_MS, newEnd - note.startMs);
+      } else if (editorState.drag.type === "resize-left") {
+        const origEnd = editorState.drag.origStartMs + editorState.drag.origDurationMs;
+        const maxStart = origEnd - MIN_DURATION_MS;
+        const newStart = Math.max(0, Math.min(maxStart, snapValue(editorState.drag.origStartMs + dMs)));
+        note.startMs = newStart;
+        note.durationMs = origEnd - newStart;
+      }
+
+      if (note.startMs !== prevStart || note.durationMs !== prevDuration) {
+        editorState.drag.changed = true;
+      }
+
+      syncInspector();
+      updateScrollBounds();
+      updateRecordStatus();
+      return;
+    }
+
+    const { x, y } = getCanvasLocalCoords(event);
+    if (hitTestBeat(x, y, false)) {
+      editorCanvas.style.cursor = "ew-resize";
+      return;
+    }
+    const hit = hitTestNote(x, y);
+    if (hit) {
+      editorCanvas.style.cursor = hit.mode === "move" ? "grab" : "ew-resize";
+      return;
+    }
+    if (hitTestBeat(x, y, true)) {
+      editorCanvas.style.cursor = "ew-resize";
+      return;
+    }
+    editorCanvas.style.cursor = "default";
+  });
+
+  function finishCanvasDrag() {
+    if (editorState.drag) {
+      const drag = editorState.drag;
+      editorState.drag = null;
+
+      if (drag.type === "marquee") {
+        if (!drag.moved) {
+          if (!drag.additive) {
+            editorState.selectedNoteUids.clear();
+            editorState.selectedBeatUid = null;
+          }
+          setCursorMs(xToMs(drag.startX));
+        }
+        syncInspector();
+        return;
+      }
+
+      if (drag.changed && drag.preSnapshot) {
+        pushUndoSnapshot(drag.preSnapshot);
+      }
+
+      if (drag.type === "move-beat") {
+        sortBpmBeats();
+        updateBpmStatus();
+      } else {
+        sortNotes();
+      }
+      syncInspector();
+    }
+  }
+
+  editorCanvas.addEventListener("pointerup", finishCanvasDrag);
+  editorCanvas.addEventListener("pointercancel", finishCanvasDrag);
+
+  editorCanvas.addEventListener("dblclick", (event) => {
+    if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
+    const { x, y } = getCanvasLocalCoords(event);
+
+    // Double-click in ruler adds a BPM beat
+    if (y <= RULER_HEIGHT + 4) {
+      if (hitTestBeat(x, y, false)) return;
+      pushUndoSnapshot();
+      const beat = {
+        uid: editorState.nextUid++,
+        timeMs: Math.max(0, Math.round(xToMs(x))),
+      };
+      editorState.bpmBeats.push(beat);
+      sortBpmBeats();
+      editorState.selectedBeatUid = beat.uid;
+      editorState.lastSelectedKind = "beat";
+      syncInspector();
+      updateBpmStatus();
+      updateScrollBounds();
+      return;
+    }
+
+    // Double-click in track adds a note
+    if (y >= TRACK_TOP && y <= TRACK_BOTTOM) {
+      if (hitTestNote(x, y)) return;
+      pushUndoSnapshot();
+      const startMs = Math.max(0, snapValue(xToMs(x)));
+      const note = {
+        uid: editorState.nextUid++,
+        startMs,
+        durationMs: 160,
+      };
+      editorState.notes.push(note);
+      sortNotes();
+      setSingleSelectedNote(note.uid);
+      editorState.lastSelectedKind = "note";
+      syncInspector();
+      updateScrollBounds();
+      updateRecordStatus();
+    }
+  });
+
+  // Audio file upload controls
+  audioBtn.addEventListener("click", () => {
+    audioInput.click();
+  });
+
+  audioInput.addEventListener("change", async () => {
+    const file = audioInput.files && audioInput.files[0];
+    audioInput.value = "";
+    if (!file) return;
+
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+
+    audioStatusEl.textContent = `Загрузка: ${file.name}...`;
+    const durationMs = await loadEditorAudioBlob(file, file.name, 0);
+    if (!editorState.isOpen) return;
+    editorState.pendingAudioOp = {
+      mode: "replace",
+      blob: file,
+      fileName: file.name,
+      durationMs,
+    };
+    updateRecordStatus();
+  });
+
+  audioRemoveBtn.addEventListener("click", () => {
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    clearEditorAudioElement();
+    editorState.pendingAudioOp = { mode: "remove" };
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  // BPM controls & inspector
+  bpmRecordToggleBtn.addEventListener("click", () => {
+    if (editorState.bpmRecordPhase === "idle") {
+      startBpmRecording();
+    } else {
+      stopBpmRecording();
+    }
+  });
+
+  bpmRecordPadBtn.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    handleBpmPressDown();
+  });
+
+  addBpmBeatBtn.addEventListener("click", () => {
+    stopBpmRecording();
+    pushUndoSnapshot();
+    let nextMs = 0;
+    if (editorState.bpmBeats.length === 1) {
+      nextMs = editorState.bpmBeats[0].timeMs + 2000;
+    } else if (editorState.bpmBeats.length >= 2) {
+      const last = editorState.bpmBeats[editorState.bpmBeats.length - 1].timeMs;
+      const prev = editorState.bpmBeats[editorState.bpmBeats.length - 2].timeMs;
+      nextMs = last + Math.max(200, last - prev);
+    }
+    const beat = {
+      uid: editorState.nextUid++,
+      timeMs: Math.round(nextMs),
+    };
+    editorState.bpmBeats.push(beat);
+    sortBpmBeats();
+    editorState.selectedBeatUid = beat.uid;
+    editorState.lastSelectedKind = "beat";
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+  });
+
+  clearBpmBeatsBtn.addEventListener("click", () => {
+    stopBpmRecording();
+    if (editorState.bpmBeats.length === 0) return;
+    pushUndoSnapshot();
+    editorState.bpmBeats = [];
+    editorState.selectedBeatUid = null;
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+  });
+
+  bpmBeatTimeInput.addEventListener("change", () => {
+    const beat = getSelectedBeat();
+    if (!beat) return;
+    pushUndoSnapshot();
+    beat.timeMs = Math.max(0, Math.round(Number(bpmBeatTimeInput.value) || 0));
+    sortBpmBeats();
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+  });
+
+  bpmCursorInput.addEventListener("change", () => {
+    setCursorMs(bpmCursorInput.value, true);
+  });
+
+  cursorZeroBtn.addEventListener("click", () => {
+    stopPreview();
+    setCursorMs(0);
+    editorState.scrollMs = 0;
+    updateScrollBounds();
+  });
+
+  deleteBpmBeatBtn.addEventListener("click", () => {
+    if (!editorState.selectedBeatUid) return;
+    pushUndoSnapshot();
+    editorState.bpmBeats = editorState.bpmBeats.filter((b) => b.uid !== editorState.selectedBeatUid);
+    editorState.selectedBeatUid = null;
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+  });
+
+  // Note inspector inputs
+  noteStartInput.addEventListener("change", () => {
+    const note = getSelectedNote();
+    if (!note) return;
+    pushUndoSnapshot();
+    note.startMs = Math.max(0, Math.round(Number(noteStartInput.value) || 0));
+    sortNotes();
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  noteEndInput.addEventListener("change", () => {
+    const note = getSelectedNote();
+    if (!note) return;
+    pushUndoSnapshot();
+    const endMs = Math.max(note.startMs + MIN_DURATION_MS, Math.round(Number(noteEndInput.value) || 0));
+    note.durationMs = endMs - note.startMs;
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  noteDurationInput.addEventListener("change", () => {
+    const note = getSelectedNote();
+    if (!note) return;
+    pushUndoSnapshot();
+    note.durationMs = Math.max(MIN_DURATION_MS, Math.round(Number(noteDurationInput.value) || MIN_DURATION_MS));
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  deleteNoteBtn.addEventListener("click", () => {
+    if (editorState.selectedNoteUids.size === 0) return;
+    pushUndoSnapshot();
+    editorState.notes = editorState.notes.filter((n) => !editorState.selectedNoteUids.has(n.uid));
+    editorState.selectedNoteUids.clear();
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  // Note recording & toolbar controls
+  recordToggleBtn.addEventListener("click", () => {
+    if (editorState.recordPhase === "idle") {
+      startRecording();
+    } else {
+      stopRecording();
+    }
+  });
+
+  recordPadBtn.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    handleRecordPressDown();
+  });
+
+  window.addEventListener("pointerup", () => {
+    if (editorState.recordPhase === "recording" && editorState.recActiveNote) {
+      handleRecordPressUp();
+    }
+    if (editorState.bpmRecordPhase !== "idle") {
+      handleBpmPressUp();
+    }
+  });
+
+  previewToggleBtn.addEventListener("click", () => {
+    if (editorState.previewing) {
+      stopPreview();
+    } else {
+      startPreview();
+    }
+  });
+
+  undoBtn.addEventListener("click", () => {
+    performUndo();
+  });
+
+  addNoteBtn.addEventListener("click", () => {
+    stopRecording();
+    stopBpmRecording();
+    pushUndoSnapshot();
+    let nextStart = 0;
+    if (editorState.notes.length > 0) {
+      const last = editorState.notes[editorState.notes.length - 1];
+      nextStart = last.startMs + last.durationMs + 220;
+    }
+    const note = {
+      uid: editorState.nextUid++,
+      startMs: snapValue(nextStart),
+      durationMs: 160,
+    };
+    editorState.notes.push(note);
+    sortNotes();
+    setSingleSelectedNote(note.uid);
+    editorState.lastSelectedKind = "note";
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  clearNotesBtn.addEventListener("click", () => {
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    if (editorState.notes.length === 0) return;
+    pushUndoSnapshot();
+    editorState.notes = [];
+    editorState.selectedNoteUids.clear();
+    editorState.scrollMs = 0;
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  });
+
+  zoomInBtn.addEventListener("click", () => {
+    editorState.pxPerSec = Math.min(480, Math.round(editorState.pxPerSec * 1.25));
+    zoomLabelEl.textContent = `${Math.round((editorState.pxPerSec / 160) * 100)}%`;
+    updateScrollBounds();
+  });
+
+  zoomOutBtn.addEventListener("click", () => {
+    editorState.pxPerSec = Math.max(60, Math.round(editorState.pxPerSec / 1.25));
+    zoomLabelEl.textContent = `${Math.round((editorState.pxPerSec / 160) * 100)}%`;
+    updateScrollBounds();
+  });
+
+  function parseSnapSelect(rawVal) {
+    if (!rawVal || rawVal === "0") return { type: "none" };
+    if (rawVal.startsWith("bpm:")) {
+      return { type: "bpm", division: Number(rawVal.slice(4)) || 4 };
+    }
+    if (rawVal.startsWith("ms:")) {
+      return { type: "ms", stepMs: Number(rawVal.slice(3)) || 50 };
+    }
+    return { type: "none" };
+  }
+
+  snapSelect.addEventListener("change", () => {
+    editorState.snapMode = parseSnapSelect(snapSelect.value);
+  });
+
+  quantizeNotesBtn.addEventListener("click", () => {
+    if (editorState.notes.length === 0) return;
+
+    if (editorState.snapMode.type === "none") {
+      if (editorState.bpmBeats.length >= 2) {
+        editorState.snapMode = { type: "bpm", division: 4 };
+        snapSelect.value = "bpm:4";
+      } else {
+        recordStatusEl.textContent = "Выберите привязку (1/4, 1/8, 1/3, 1/6 BPM или мс)";
+        return;
+      }
+    }
+
+    if (editorState.snapMode.type === "bpm" && editorState.bpmBeats.length < 2) {
+      recordStatusEl.textContent = "Запишите минимум 2 удара BPM для привязки";
+      return;
+    }
+
+    pushUndoSnapshot();
+    for (const note of editorState.notes) {
+      const origEnd = note.startMs + note.durationMs;
+      const snappedStart = snapValue(note.startMs);
+      let newDuration = note.durationMs;
+
+      // For long/hold notes, also snap release time to the grid
+      if (note.durationMs > 240) {
+        const snappedEnd = snapValue(origEnd);
+        newDuration = Math.max(MIN_DURATION_MS, snappedEnd - snappedStart);
+      }
+
+      note.startMs = snappedStart;
+      note.durationMs = newDuration;
+    }
+
+    sortNotes();
+    syncInspector();
+    updateScrollBounds();
+    const label =
+      editorState.snapMode.type === "bpm"
+        ? `1/${editorState.snapMode.division} BPM`
+        : `${editorState.snapMode.stepMs} мс`;
+    recordStatusEl.textContent = `Примагничено к ${label} · Ноты: ${editorState.notes.length}`;
+  });
+
+  scrollRange.addEventListener("input", () => {
+    editorState.scrollMs = Number(scrollRange.value) || 0;
+  });
+
+  async function saveCurrentSong() {
+    const hasAudio = Boolean(editorState.audioObjectUrl);
+    const saved = window.PianoSongs.upsertCustomSong({
+      id: editorState.songId,
+      name: songNameInput.value.trim() || "Моя песня",
+      notes: editorState.notes.map((n) => ({
+        startMs: n.startMs,
+        durationMs: n.durationMs,
+      })),
+      bpmBeats: editorState.bpmBeats.map((b) => b.timeMs),
+      hasAudio,
+      audioFileName: hasAudio ? editorState.audioFileName : null,
+      audioDurationMs: hasAudio ? editorState.audioDurationMs : 0,
+    });
+
+    if (editorState.pendingAudioOp) {
+      if (editorState.pendingAudioOp.mode === "replace") {
+        await window.PianoSongs.saveSongAudio(
+          saved.id,
+          editorState.pendingAudioOp.blob,
+          editorState.pendingAudioOp.fileName,
+          editorState.pendingAudioOp.durationMs
+        );
+      } else if (editorState.pendingAudioOp.mode === "remove") {
+        await window.PianoSongs.deleteSongAudio(saved.id);
+      }
+      editorState.pendingAudioOp = null;
+    }
+
+    editorState.songId = saved.id;
+    songNameInput.value = saved.name;
+    return saved;
+  }
+
+  saveBtn.addEventListener("click", async () => {
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    if (editorState.notes.length === 0) {
+      recordStatusEl.textContent = "Добавьте хотя бы 1 ноту перед сохранением";
+      return;
+    }
+    saveBtn.disabled = true;
+    savePlayBtn.disabled = true;
+    try {
+      const saved = await saveCurrentSong();
+      recordStatusEl.textContent = `Сохранено: ${saved.name} (${saved.notes.length} нот)`;
+      if (editorState.callbacks.onSave) {
+        editorState.callbacks.onSave(saved);
+      }
+    } catch (err) {
+      recordStatusEl.textContent = `Ошибка сохранения: ${(err && err.message) || "не удалось сохранить"}`;
+    } finally {
+      saveBtn.disabled = false;
+      savePlayBtn.disabled = false;
+    }
+  });
+
+  savePlayBtn.addEventListener("click", async () => {
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    if (editorState.notes.length === 0) {
+      recordStatusEl.textContent = "Добавьте хотя бы 1 ноту перед запуском";
+      return;
+    }
+    saveBtn.disabled = true;
+    savePlayBtn.disabled = true;
+    try {
+      const saved = await saveCurrentSong();
+      if (editorState.callbacks.onSaveAndPlay) {
+        editorState.callbacks.onSaveAndPlay(saved);
+      }
+    } catch (err) {
+      recordStatusEl.textContent = `Ошибка сохранения: ${(err && err.message) || "не удалось сохранить"}`;
+    } finally {
+      saveBtn.disabled = false;
+      savePlayBtn.disabled = false;
+    }
+  });
+
+  backBtn.addEventListener("click", () => {
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    if (editorState.callbacks.onBack) {
+      editorState.callbacks.onBack();
+    }
+  });
+
+  window.addEventListener("keydown", (event) => {
+    if (!editorState.isOpen) return;
+
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    const inInput = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+
+    if (event.code === "Space" && !inInput) {
+      if (editorState.bpmRecordPhase !== "idle") {
+        event.preventDefault();
+        if (!event.repeat) {
+          handleBpmPressDown();
+        }
+        return;
+      }
+      if (editorState.recordPhase !== "idle") {
+        event.preventDefault();
+        if (!event.repeat) {
+          handleRecordPressDown();
+        }
+        return;
+      }
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyZ" && !event.shiftKey && !inInput) {
+      event.preventDefault();
+      performUndo();
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyA" && !inInput) {
+      if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
+        event.preventDefault();
+        editorState.selectedNoteUids = new Set(editorState.notes.map((n) => n.uid));
+        editorState.lastSelectedKind = "note";
+        syncInspector();
+      }
+      return;
+    }
+
+    if ((event.code === "Delete" || event.code === "Backspace") && !inInput) {
+      if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
+        if (editorState.lastSelectedKind === "beat" && editorState.selectedBeatUid) {
+          event.preventDefault();
+          deleteBpmBeatBtn.click();
+        } else if (editorState.selectedNoteUids.size > 0) {
+          event.preventDefault();
+          deleteNoteBtn.click();
+        }
+      }
+      return;
+    }
+
+    if (event.code === "Escape") {
+      if (editorState.bpmRecordPhase !== "idle") {
+        event.preventDefault();
+        stopBpmRecording();
+      } else if (editorState.recordPhase !== "idle") {
+        event.preventDefault();
+        stopRecording();
+      }
+    }
+  });
+
+  window.addEventListener("keyup", (event) => {
+    if (!editorState.isOpen) return;
+    if (event.code === "Space") {
+      if (editorState.bpmRecordPhase !== "idle") {
+        event.preventDefault();
+        handleBpmPressUp();
+      } else if (editorState.recordPhase === "recording") {
+        event.preventDefault();
+        handleRecordPressUp();
+      }
+    }
+  });
+
+  async function open(song, callbacks) {
+    if (callbacks) {
+      editorState.callbacks = { ...editorState.callbacks, ...callbacks };
+    }
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    clearEditorAudioElement();
+    editorState.pendingAudioOp = null;
+
+    if (song) {
+      editorState.songId = song.id;
+      songNameInput.value = song.name;
+      editorState.notes = makeEditorNotes(song.notes);
+      editorState.bpmBeats = makeEditorBpmBeats(song.bpmBeats);
+    } else {
+      editorState.songId = null;
+      songNameInput.value = "Новый ритм";
+      editorState.notes = [];
+      editorState.bpmBeats = [];
+    }
+
+    setSingleSelectedNote(editorState.notes[0] ? editorState.notes[0].uid : null);
+    editorState.selectedBeatUid = editorState.bpmBeats[0] ? editorState.bpmBeats[0].uid : null;
+    editorState.undoStack = [];
+    updateUndoButton();
+    editorState.bpmBeatFlashes.clear();
+    editorState.scrollMs = 0;
+    setCursorMs(0);
+    editorState.isOpen = true;
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+    updateRecordStatus();
+
+    if (!editorState.rafId) {
+      editorState.rafId = requestAnimationFrame(tickEditor);
+    }
+
+    if (song && song.hasAudio) {
+      audioStatusEl.textContent = `Загрузка: ${song.audioFileName || "аудио"}...`;
+      const record = await window.PianoSongs.loadSongAudio(song.id);
+      if (editorState.isOpen && editorState.songId === song.id && record && record.blob) {
+        await loadEditorAudioBlob(record.blob, record.fileName, record.durationMs);
+        updateRecordStatus();
+      } else if (editorState.isOpen && editorState.songId === song.id) {
+        audioStatusEl.textContent = "Аудиофайл не найден";
+      }
+    }
+  }
+
+  window.addEventListener("blur", () => {
+    if (!editorState.isOpen) return;
+    if (editorState.recordPhase === "recording" && editorState.recActiveNote) {
+      handleRecordPressUp();
+    }
+    if (editorState.bpmRecordPhase !== "idle") {
+      handleBpmPressUp();
+    }
+    finishCanvasDrag();
+  });
+
+  function setSoundEnabled(enabled) {
+    editorState.audioElement.volume = enabled ? 1 : 0;
+    if (!enabled && editorState.recVoice) {
+      stopNeutralTone(editorState.recVoice);
+      editorState.recVoice = null;
+    }
+  }
+
+  function close() {
+    stopRecording();
+    stopBpmRecording();
+    stopPreview();
+    clearEditorAudioElement();
+    editorState.pendingAudioOp = null;
+    editorState.isOpen = false;
+    if (editorState.rafId) {
+      cancelAnimationFrame(editorState.rafId);
+      editorState.rafId = null;
+    }
+  }
+
+  window.PianoEditor = {
+    open,
+    close,
+    setSoundEnabled,
+    isOpen: () => editorState.isOpen,
+  };
+})();
