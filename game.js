@@ -243,6 +243,11 @@
     gameAudioSongId: null,
     gameAudioUpdatedAt: 0,
     gameAudioStarted: false,
+    decodedAudioBuffer: null,
+    musicSource: null,
+    musicGain: null,
+    useWebAudioMusic: false,
+    songStartCtxTime: 0,
     sessionToken: 0,
 
     phase: "idle", // "idle" | "playing" | "lost" | "won"
@@ -267,8 +272,8 @@
     rafId: null,
   };
 
-  function ensureAudioContext() {
-    if (!soundEnabled) return null;
+  function ensureAudioContext(forceCreate = false) {
+    if (!soundEnabled && !forceCreate) return null;
     if (!audioCtx) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (AudioContextClass) {
@@ -373,6 +378,24 @@
 
   function stopGameAudio() {
     state.gameAudioStarted = false;
+    state.useWebAudioMusic = false;
+    if (state.musicSource) {
+      try {
+        state.musicSource.stop();
+        state.musicSource.disconnect();
+      } catch {
+        // ignore if already stopped
+      }
+      state.musicSource = null;
+    }
+    if (state.musicGain) {
+      try {
+        state.musicGain.disconnect();
+      } catch {
+        // ignore
+      }
+      state.musicGain = null;
+    }
     gameAudio.pause();
     try {
       gameAudio.currentTime = 0;
@@ -383,6 +406,7 @@
 
   function clearGameAudio() {
     stopGameAudio();
+    state.decodedAudioBuffer = null;
     gameAudio.removeAttribute("src");
     gameAudio.load();
     if (state.gameAudioUrl) {
@@ -393,18 +417,20 @@
     state.gameAudioUpdatedAt = 0;
   }
 
-  async function ensureGameAudioLoaded(songId, updatedAt = 0) {
+  async function ensureGameAudioLoaded(songId, updatedAt = 0, { decodeNow = false } = {}) {
     if (!songId) {
       clearGameAudio();
       return false;
     }
-    if (
+    const alreadyLoaded =
       state.gameAudioSongId === songId &&
-      state.gameAudioUrl &&
-      state.gameAudioUpdatedAt === updatedAt
-    ) {
+      state.gameAudioUpdatedAt === updatedAt &&
+      (state.decodedAudioBuffer || state.gameAudioUrl);
+
+    if (alreadyLoaded && (!decodeNow || state.decodedAudioBuffer)) {
       return true;
     }
+
     const token = state.sessionToken;
     const record = await window.PianoSongs.loadSongAudio(songId);
     if (token !== state.sessionToken) return false;
@@ -412,11 +438,28 @@
       clearGameAudio();
       return false;
     }
+
     clearGameAudio();
-    const url = URL.createObjectURL(record.blob);
-    state.gameAudioUrl = url;
     state.gameAudioSongId = songId;
     state.gameAudioUpdatedAt = updatedAt;
+
+    // Decode into Web Audio AudioBuffer for sample-accurate zero-drift playback on iOS & desktop
+    const ac = decodeNow ? ensureAudioContext(true) : audioCtx;
+    if (ac && typeof record.blob.arrayBuffer === "function") {
+      try {
+        const arrayBuf = await record.blob.arrayBuffer();
+        if (token !== state.sessionToken) return false;
+        const decoded = await ac.decodeAudioData(arrayBuf.slice(0));
+        if (token !== state.sessionToken) return false;
+        state.decodedAudioBuffer = decoded;
+        return true;
+      } catch {
+        // Fall back to HTMLAudioElement below if codec cannot be decoded via Web Audio
+      }
+    }
+
+    const url = URL.createObjectURL(record.blob);
+    state.gameAudioUrl = url;
     gameAudio.src = url;
     gameAudio.load();
     return true;
@@ -685,7 +728,7 @@
     if (document.activeElement && document.activeElement.blur) {
       document.activeElement.blur();
     }
-    ensureAudioContext();
+    const ac = ensureAudioContext(true);
     resetGameState();
     const token = state.sessionToken;
 
@@ -703,15 +746,37 @@
     if (state.hasCustomAudio && state.activeCustomSongId) {
       const customSong = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
       const updatedAt = (customSong && customSong.updatedAt) || 0;
-      if (
-        state.gameAudioSongId === state.activeCustomSongId &&
-        state.gameAudioUrl &&
-        state.gameAudioUpdatedAt === updatedAt
-      ) {
-        unlockGameAudio();
-      } else {
-        await ensureGameAudioLoaded(state.activeCustomSongId, updatedAt);
+      const needsLoad =
+        state.gameAudioSongId !== state.activeCustomSongId ||
+        state.gameAudioUpdatedAt !== updatedAt ||
+        (!state.decodedAudioBuffer && !state.gameAudioUrl);
+
+      if (needsLoad) {
+        startBtn.textContent = "Загрузка аудио...";
+        await ensureGameAudioLoaded(state.activeCustomSongId, updatedAt, { decodeNow: true });
         if (token !== state.sessionToken) return;
+      }
+
+      if (state.decodedAudioBuffer && ac) {
+        if (ac.state === "suspended") {
+          await ac.resume().catch(() => {});
+          if (token !== state.sessionToken) return;
+        }
+        const source = ac.createBufferSource();
+        source.buffer = state.decodedAudioBuffer;
+        const gain = ac.createGain();
+        gain.gain.setValueAtTime(soundEnabled ? 1 : 0, ac.currentTime);
+        source.connect(gain);
+        gain.connect(ac.destination);
+
+        const startCtxTime = ac.currentTime + 0.04;
+        source.start(startCtxTime + LEAD_IN_SECONDS);
+        state.musicSource = source;
+        state.musicGain = gain;
+        state.songStartCtxTime = startCtxTime;
+        state.useWebAudioMusic = true;
+      } else if (state.gameAudioUrl) {
+        unlockGameAudio();
       }
     }
 
@@ -960,23 +1025,23 @@
 
     if (state.phase !== "playing") return;
 
-    if (state.hasCustomAudio && state.gameAudioUrl) {
-      if (state.songTime < LEAD_IN_SECONDS) {
-        state.songTime += dt;
-        if (state.songTime >= LEAD_IN_SECONDS && !state.gameAudioStarted) {
-          state.gameAudioStarted = true;
-          gameAudio.muted = !soundEnabled;
-          gameAudio.currentTime = Math.max(0, state.songTime - LEAD_IN_SECONDS);
-          gameAudio.play().catch(() => {});
+    if (state.useWebAudioMusic && audioCtx && audioCtx.state === "running") {
+      // Sample-accurate hardware DAC clock: zero stutter, zero teleporting, zero drift
+      state.songTime = Math.max(0, audioCtx.currentTime - state.songStartCtxTime);
+    } else if (state.hasCustomAudio && state.gameAudioUrl) {
+      // Smooth fallback if Web Audio decoding was unavailable (never stalls on coarse currentTime)
+      state.songTime += dt;
+      if (state.songTime >= LEAD_IN_SECONDS && !state.gameAudioStarted) {
+        state.gameAudioStarted = true;
+        gameAudio.muted = !soundEnabled;
+        gameAudio.currentTime = Math.max(0, state.songTime - LEAD_IN_SECONDS);
+        gameAudio.play().catch(() => {});
+      } else if (state.gameAudioStarted && !gameAudio.paused && !gameAudio.ended && gameAudio.currentTime > 0) {
+        const audioSongTime = LEAD_IN_SECONDS + gameAudio.currentTime;
+        const drift = audioSongTime - state.songTime;
+        if (Math.abs(drift) > 0.08) {
+          state.songTime += drift * 0.1;
         }
-      } else if (state.gameAudioStarted && !gameAudio.paused && !gameAudio.ended) {
-        if (gameAudio.currentTime > 0) {
-          state.songTime = Math.max(state.songTime, LEAD_IN_SECONDS + gameAudio.currentTime);
-        } else {
-          state.songTime += dt;
-        }
-      } else {
-        state.songTime += dt;
       }
     } else {
       state.songTime += dt;
@@ -1846,6 +1911,9 @@
     soundEnabled = !soundEnabled;
     soundToggleBtn.textContent = soundEnabled ? "Звук: Вкл" : "Звук: Выкл";
     gameAudio.muted = !soundEnabled;
+    if (state.musicGain && audioCtx) {
+      state.musicGain.gain.setValueAtTime(soundEnabled ? 1 : 0, audioCtx.currentTime);
+    }
     if (window.PianoEditor && window.PianoEditor.setSoundEnabled) {
       window.PianoEditor.setSoundEnabled(soundEnabled);
     }
