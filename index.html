@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Piano Tiles — Прототип</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -17,14 +17,6 @@
         <div class="stat">
           <span class="stat-label">Прогресс</span>
           <span class="stat-value" id="progress-value">0 / 50</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Очки</span>
-          <span class="stat-value" id="score-value">0</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Комбо</span>
-          <span class="stat-value" id="combo-value">0</span>
         </div>
       </div>
       <div class="hud-actions">
@@ -70,16 +62,12 @@
                 <strong id="summary-notes">0 / 50</strong>
               </div>
               <div class="summary-item">
-                <span>Очки</span>
-                <strong id="summary-score">0</strong>
+                <span>Жизни</span>
+                <strong id="summary-lives">3 / 3</strong>
               </div>
               <div class="summary-item">
-                <span>Макс. комбо</span>
-                <strong id="summary-combo">0</strong>
-              </div>
-              <div class="summary-item">
-                <span>Точность</span>
-                <strong id="summary-accuracy">0%</strong>
+                <span>Звёзды</span>
+                <strong id="summary-stars">☆☆☆</strong>
               </div>
             </div>
             <div class="key-hints" id="modal-key-hints">

@@ -19,11 +19,52 @@ body {
   background: var(--bg);
   color: var(--text);
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   justify-content: center;
   align-items: center;
   padding: 16px;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Distraction-free gameplay: show ONLY the game screen while playing */
+body.is-playing {
+  padding: 0;
+  overflow: hidden;
+}
+
+body.is-playing .app {
+  max-width: 100%;
+  height: 100dvh;
+  gap: 0;
+  justify-content: center;
+  align-items: center;
+}
+
+body.is-playing .hud,
+body.is-playing .progress-bar-track {
+  display: none !important;
+}
+
+body.is-playing .stage-wrapper {
+  width: 100%;
+  height: 100dvh;
+  justify-content: center;
+  gap: 0;
+}
+
+body.is-playing .canvas-container {
+  width: min(100vw, 520px, calc((100dvh - 16px) * 480 / 680));
+  height: min(calc(100dvh - 16px), calc(min(100vw, 520px) * 680 / 480));
+  aspect-ratio: auto;
+}
+
+/* Touch / mobile devices: hide keyboard-only UI */
+body.is-touch #keys-menu-btn,
+body.is-touch #modal-key-hints {
+  display: none !important;
 }
 
 .app {
@@ -193,6 +234,7 @@ body {
   width: 100%;
   height: 100%;
   cursor: pointer;
+  touch-action: none;
 }
 
 .overlay {
@@ -259,7 +301,7 @@ body {
 .modal-summary {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   background: #000000;
   border: 1px solid var(--border);
@@ -339,6 +381,13 @@ body {
   gap: 3px;
 }
 
+.song-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .song-title {
   font-size: 0.9rem;
   font-weight: 600;
@@ -346,6 +395,17 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.song-stars {
+  font-size: 0.85rem;
+  letter-spacing: 0.08em;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.song-stars.empty {
+  color: #525252;
 }
 
 .song-meta {
@@ -685,7 +745,50 @@ body {
 }
 
 @media (max-width: 640px) {
+  body {
+    padding: 8px;
+    align-items: flex-start;
+  }
+
+  .hud {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .progress-bar-track,
+  .canvas-container {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .canvas-container {
+    height: calc(100dvh - 150px);
+    min-height: 420px;
+    aspect-ratio: auto;
+  }
+
+  body.is-playing .canvas-container {
+    width: 100vw;
+    height: 100dvh;
+    max-width: 100vw;
+    min-height: 0;
+    border: none;
+  }
+
   .note-inspector {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .song-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .song-row-actions {
+    flex-wrap: wrap;
+  }
+
+  .song-row-actions .btn {
+    flex: 1 1 auto;
   }
 }

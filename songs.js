@@ -2,8 +2,59 @@
   "use strict";
 
   const STORAGE_KEY = "piano_tiles_custom_songs_v1";
+  const STARS_STORAGE_KEY = "piano_tiles_stars_v1";
   const AUDIO_DB_NAME = "piano_tiles_audio_db_v1";
   const AUDIO_STORE_NAME = "audio_files";
+
+  function loadAllStars() {
+    try {
+      const raw = localStorage.getItem(STARS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveAllStars(starsMap) {
+    try {
+      localStorage.setItem(STARS_STORAGE_KEY, JSON.stringify(starsMap));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function getSongStars(songId) {
+    if (!songId) return 0;
+    const map = loadAllStars();
+    const val = Number(map[songId]) || 0;
+    return Math.max(0, Math.min(3, Math.round(val)));
+  }
+
+  function recordSongStars(songId, stars) {
+    if (!songId) return 0;
+    const clamped = Math.max(0, Math.min(3, Math.round(Number(stars) || 0)));
+    const map = loadAllStars();
+    const best = Math.max(Number(map[songId]) || 0, clamped);
+    map[songId] = best;
+    saveAllStars(map);
+    return best;
+  }
+
+  function deleteSongStars(songId) {
+    if (!songId) return;
+    const map = loadAllStars();
+    if (songId in map) {
+      delete map[songId];
+      saveAllStars(map);
+    }
+  }
+
+  function formatStarsText(stars) {
+    const n = Math.max(0, Math.min(3, Math.round(Number(stars) || 0)));
+    return "★".repeat(n) + "☆".repeat(3 - n);
+  }
 
   function openAudioDb() {
     return new Promise((resolve, reject) => {
@@ -177,6 +228,7 @@
     const songs = loadCustomSongs().filter((s) => s.id !== songId);
     saveCustomSongs(songs);
     deleteSongAudio(songId);
+    deleteSongStars(songId);
     return songs;
   }
 
@@ -327,5 +379,9 @@
     exportSongsToPayload,
     importSongsFromPayload,
     loadBuiltinSongsFromServer,
+    getSongStars,
+    recordSongStars,
+    deleteSongStars,
+    formatStarsText,
   };
 })();

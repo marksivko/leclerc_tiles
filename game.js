@@ -70,18 +70,70 @@
   let LANE_KEYS = loadLaneKeys();
 
   // Visual & timing constants
-  const CANVAS_WIDTH = 480;
-  const CANVAS_HEIGHT = 680;
-  const HIT_LINE_Y = 560; // Center of the target line near the bottom
-  const TAP_TILE_HEIGHT = 96;
-  const HOLD_HEAD_HEIGHT = 48;
+  const MAX_LIVES = 3;
+  const FALL_TIME_SECONDS = 1.333; // Consistent travel time from top to target line on any screen
   const HOLD_THRESHOLD_MS = 240;
-  const FALL_SPEED = 420; // Pixels per second
   const LEAD_IN_SECONDS = 1.45;
   const HIT_WINDOW_MS = 185;
   const HOLD_MIN_RATIO = 0.5;
   const PERFECT_WINDOW_MS = 60;
   const GREAT_WINDOW_MS = 120;
+
+  let layout = {
+    width: 480,
+    height: 680,
+    hitLineY: 560,
+    tapTileHeight: 96,
+    holdHeadHeight: 48,
+    fallSpeed: 420,
+    isTouch: false,
+  };
+
+  function detectTouchMode() {
+    if (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) {
+      return true;
+    }
+    return window.innerWidth <= 640 || (navigator.maxTouchPoints > 0 && window.innerWidth <= 900);
+  }
+
+  function updateCanvasLayout() {
+    const isTouch = detectTouchMode();
+    document.body.classList.toggle("is-touch", isTouch);
+
+    const container = canvas.parentElement;
+    const rect = container ? container.getBoundingClientRect() : { width: 480, height: 680 };
+    const cssW = Math.max(240, Math.round(rect.width || 480));
+    const cssH = Math.max(360, Math.round(rect.height || 680));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const hitLineY = isTouch ? Math.round(cssH * 0.84) : Math.round(cssH * (560 / 680));
+    const tapTileHeight = Math.max(64, Math.round(cssH * (96 / 680)));
+    const holdHeadHeight = Math.max(36, Math.round(cssH * (48 / 680)));
+    const fallSpeed = hitLineY / FALL_TIME_SECONDS;
+
+    layout = {
+      width: cssW,
+      height: cssH,
+      hitLineY,
+      tapTileHeight,
+      holdHeadHeight,
+      fallSpeed,
+      isTouch,
+    };
+  }
+
+  function setPlayingUi(isPlaying) {
+    document.body.classList.toggle("is-playing", Boolean(isPlaying));
+    updateCanvasLayout();
+  }
 
   const PIANO_SCALE_HZ = [
     261.63, // C4
@@ -104,8 +156,6 @@
   const canvas = document.getElementById("game-canvas");
   const ctx = canvas.getContext("2d");
   const progressValueEl = document.getElementById("progress-value");
-  const scoreValueEl = document.getElementById("score-value");
-  const comboValueEl = document.getElementById("combo-value");
   const progressBarEl = document.getElementById("progress-bar");
 
   const songsMenuBtn = document.getElementById("songs-menu-btn");
@@ -120,9 +170,8 @@
   const modalKeyHintsEl = document.getElementById("modal-key-hints");
   const modalSummaryEl = document.getElementById("modal-summary");
   const summaryNotesEl = document.getElementById("summary-notes");
-  const summaryScoreEl = document.getElementById("summary-score");
-  const summaryComboEl = document.getElementById("summary-combo");
-  const summaryAccuracyEl = document.getElementById("summary-accuracy");
+  const summaryLivesEl = document.getElementById("summary-lives");
+  const summaryStarsEl = document.getElementById("summary-stars");
   const startBtn = document.getElementById("start-btn");
   const modalSongsBtn = document.getElementById("modal-songs-btn");
 
@@ -167,13 +216,11 @@
     bpmBeatTimes: [],
     songTime: 0,
     lastFrameMs: 0,
-    score: 0,
-    combo: 0,
-    maxCombo: 0,
     hitsCount: 0,
-    perfectCount: 0,
-    greatCount: 0,
-    goodCount: 0,
+    resolvedCount: 0,
+    lives: MAX_LIVES,
+    mistakes: 0,
+    earnedStars: 0,
     laneFlash: [0, 0, 0, 0],
     keyPressed: [false, false, false, false],
     pointerLaneById: new Map(),
@@ -552,13 +599,11 @@
     state.totalNotes = state.notes.length;
     state.songTime = 0;
     state.lastFrameMs = 0;
-    state.score = 0;
-    state.combo = 0;
-    state.maxCombo = 0;
     state.hitsCount = 0;
-    state.perfectCount = 0;
-    state.greatCount = 0;
-    state.goodCount = 0;
+    state.resolvedCount = 0;
+    state.lives = MAX_LIVES;
+    state.mistakes = 0;
+    state.earnedStars = 0;
     state.laneFlash = [0, 0, 0, 0];
     state.keyPressed = [false, false, false, false];
     state.pointerLaneById.clear();
@@ -572,31 +617,21 @@
 
   function updateHud() {
     progressValueEl.textContent = `${state.hitsCount} / ${state.totalNotes}`;
-    scoreValueEl.textContent = String(state.score);
-    comboValueEl.textContent = String(state.combo);
-    const pct = state.totalNotes > 0 ? Math.round((state.hitsCount / state.totalNotes) * 100) : 0;
+    const pct = state.totalNotes > 0 ? Math.round((state.resolvedCount / state.totalNotes) * 100) : 0;
     progressBarEl.style.width = `${pct}%`;
   }
 
   function showOverlay({ title, desc, buttonText, showSummary, isLost = false }) {
     modalTitleEl.textContent = title;
     modalDescEl.innerHTML = desc;
-    startBtn.textContent = buttonText;
+    startBtn.textContent = layout.isTouch ? buttonText.replace(/\s*\(Space\)/i, "") : buttonText;
     overlayEl.classList.toggle("overlay-lost", Boolean(isLost));
 
     if (showSummary) {
       modalSummaryEl.classList.remove("hidden");
       summaryNotesEl.textContent = `${state.hitsCount} / ${state.totalNotes}`;
-      summaryScoreEl.textContent = String(state.score);
-      summaryComboEl.textContent = String(state.maxCombo);
-      const weightedAccuracy =
-        state.hitsCount === 0 || state.totalNotes === 0
-          ? 0
-          : Math.round(
-              ((state.perfectCount * 100 + state.greatCount * 80 + state.goodCount * 60) /
-                state.totalNotes)
-            );
-      summaryAccuracyEl.textContent = `${weightedAccuracy}%`;
+      summaryLivesEl.textContent = `${state.lives} / ${MAX_LIVES}`;
+      summaryStarsEl.textContent = window.PianoSongs.formatStarsText(state.earnedStars);
     } else {
       modalSummaryEl.classList.add("hidden");
     }
@@ -620,6 +655,7 @@
     const token = state.sessionToken;
 
     if (state.totalNotes === 0) {
+      setPlayingUi(false);
       showOverlay({
         title: "Нет нот",
         desc: "В этой песне пока нет нот. Добавьте их в редакторе ритма.",
@@ -647,8 +683,46 @@
     state.phase = "playing";
     state.lastFrameMs = performance.now();
     hideOverlay();
+    setPlayingUi(true);
     if (!state.rafId) {
       state.rafId = requestAnimationFrame(gameLoop);
+    }
+  }
+
+  function registerMistake(missedNote, wrongLaneIndex, reasonText) {
+    if (state.phase !== "playing") return;
+
+    state.lives = Math.max(0, state.lives - 1);
+    state.mistakes += 1;
+
+    if (missedNote) {
+      missedNote.missed = true;
+      missedNote.holding = false;
+      if (missedNote.voice) {
+        stopSustainNoteSound(missedNote.voice);
+        missedNote.voice = null;
+      }
+      if (state.holdingByLane[missedNote.lane] === missedNote) {
+        state.holdingByLane[missedNote.lane] = null;
+      }
+      state.resolvedCount += 1;
+      state.laneBadFlash[missedNote.lane] = 1;
+      addJudgment(missedNote.lane, "Ошибка", "#ef4444");
+    } else if (wrongLaneIndex >= 0) {
+      state.laneBadFlash[wrongLaneIndex] = 1;
+      addJudgment(wrongLaneIndex, "Ошибка", "#ef4444");
+    }
+
+    updateHud();
+    playMissSound();
+
+    if (state.lives <= 0) {
+      loseGame(missedNote, reasonText, wrongLaneIndex);
+      return;
+    }
+
+    if (state.resolvedCount >= state.totalNotes) {
+      winGame();
     }
   }
 
@@ -656,6 +730,7 @@
     stopAllHeldVoices();
     stopGameAudio();
     state.phase = "lost";
+    state.earnedStars = 0;
     if (missedNote) {
       missedNote.missed = true;
       missedNote.holding = false;
@@ -664,13 +739,12 @@
       state.missedNote = null;
     }
     state.wrongLane = wrongLaneIndex;
-    state.combo = 0;
+    setPlayingUi(false);
     updateHud();
-    playMissSound();
 
     const defaultDesc = missedNote
-      ? `Пропущена нота №${missedNote.id} на линии <strong>${LANE_KEYS[missedNote.lane].label}</strong>. Нажимайте клавишу, когда нота находится посередине линии.`
-      : "Ошибка нажатия. Нажимайте клавишу только тогда, когда нота находится в зоне линии.";
+      ? `Закончились жизни: пропущена нота №${missedNote.id}${layout.isTouch ? "" : ` на линии <strong>${LANE_KEYS[missedNote.lane].label}</strong>`}.`
+      : "Закончились жизни. Нажимайте только тогда, когда нота находится в зоне линии.";
     showOverlay({
       title: "Уровень проигран",
       desc: reasonText || defaultDesc,
@@ -684,10 +758,23 @@
     stopAllHeldVoices();
     stopGameAudio();
     state.phase = "won";
+    state.earnedStars = Math.max(1, Math.min(3, state.lives));
+
+    const songKey =
+      state.mode === "custom" && state.activeCustomSongId ? state.activeCustomSongId : "random";
+    window.PianoSongs.recordSongStars(songKey, state.earnedStars);
+
+    setPlayingUi(false);
     updateHud();
+    const mistakesText =
+      state.mistakes === 0
+        ? "без единой ошибки"
+        : state.mistakes === 1
+          ? "с 1 ошибкой"
+          : `с ${state.mistakes} ошибками`;
     showOverlay({
-      title: "Песня пройдена",
-      desc: `Все <strong>${state.totalNotes} нот</strong> песни «${escapeHtml(state.activeSongTitle)}» сыграны без единого пропуска.`,
+      title: `Песня пройдена · ${window.PianoSongs.formatStarsText(state.earnedStars)}`,
+      desc: `Уровень «${escapeHtml(state.activeSongTitle)}» пройден ${mistakesText}.`,
       buttonText: "Сыграть ещё раз (Space)",
       showSummary: true,
     });
@@ -702,17 +789,17 @@
   }
 
   function addJudgment(lane, text, color) {
-    const laneWidth = CANVAS_WIDTH / LANE_COUNT;
+    const laneWidth = layout.width / LANE_COUNT;
     state.judgments.push({
       x: lane * laneWidth + laneWidth / 2,
-      y: HIT_LINE_Y - 62,
+      y: layout.hitLineY - layout.tapTileHeight * 0.65,
       text,
       color,
       alpha: 1,
     });
   }
 
-  function completeNoteHit(note, judgmentLabel, judgmentColor, basePoints) {
+  function completeNoteHit(note, judgmentLabel, judgmentColor) {
     note.hit = true;
     note.holding = false;
     if (note.voice) {
@@ -724,31 +811,24 @@
     }
 
     state.hitsCount += 1;
-    state.combo += 1;
-    state.maxCombo = Math.max(state.maxCombo, state.combo);
-
-    const comboBonus = Math.min(state.combo, 25) * 2;
-    state.score += basePoints + comboBonus;
+    state.resolvedCount += 1;
 
     addJudgment(note.lane, judgmentLabel, judgmentColor);
     updateHud();
 
-    if (state.hitsCount >= state.totalNotes) {
+    if (state.resolvedCount >= state.totalNotes) {
       winGame();
     }
   }
 
-  function scoreAccuracyBucket(absDiffMs) {
+  function getTimingFeedback(absDiffMs) {
     if (absDiffMs <= PERFECT_WINDOW_MS) {
-      state.perfectCount += 1;
-      return { label: "Идеально", color: "#ffffff", basePoints: 100 };
+      return { label: "Идеально", color: "#ffffff" };
     }
     if (absDiffMs <= GREAT_WINDOW_MS) {
-      state.greatCount += 1;
-      return { label: "Отлично", color: "#d4d4d4", basePoints: 80 };
+      return { label: "Отлично", color: "#d4d4d4" };
     }
-    state.goodCount += 1;
-    return { label: "Хорошо", color: "#a3a3a3", basePoints: 50 };
+    return { label: "Хорошо", color: "#a3a3a3" };
   }
 
   function handleLanePress(laneIndex) {
@@ -773,29 +853,31 @@
     }
 
     if (!candidate) {
-      state.laneBadFlash[laneIndex] = 1;
-      loseGame(
+      const laneHint = layout.isTouch
+        ? `на дорожке ${laneIndex + 1}`
+        : `на линии <strong>${LANE_KEYS[laneIndex].label}</strong>`;
+      registerMistake(
         null,
-        `Лишнее нажатие на линии <strong>${LANE_KEYS[laneIndex].label}</strong> — в этот момент на ней не было ноты.`,
-        laneIndex
+        laneIndex,
+        `Лишнее нажатие ${laneHint} — в этот момент на ней не было ноты.`
       );
       return;
     }
 
-    const bucket = scoreAccuracyBucket(bestAbsDiffMs);
+    const feedback = getTimingFeedback(bestAbsDiffMs);
 
     if (!candidate.isHold) {
       if (!state.hasCustomAudio) {
         playNoteSound(candidate.freq);
       }
-      completeNoteHit(candidate, bucket.label, bucket.color, bucket.basePoints);
+      completeNoteHit(candidate, feedback.label, feedback.color);
       return;
     }
 
     // Start holding a long note (silent if song has its own audio file)
     candidate.holding = true;
     candidate.pressedAtSongTime = state.songTime;
-    candidate.holdBucket = bucket;
+    candidate.holdFeedback = feedback;
     candidate.voice = state.hasCustomAudio ? null : startSustainNoteSound(candidate.freq);
     state.holdingByLane[laneIndex] = candidate;
     addJudgment(laneIndex, "Удерживайте", "#d4d4d4");
@@ -811,15 +893,19 @@
       state.songTime - (held.pressedAtSongTime !== undefined ? held.pressedAtSongTime : held.startTime)
     );
     if (heldDuration < held.duration * HOLD_MIN_RATIO) {
-      loseGame(
+      const laneHint = layout.isTouch
+        ? `на дорожке ${laneIndex + 1}`
+        : `на линии <strong>${LANE_KEYS[laneIndex].label}</strong>`;
+      registerMistake(
         held,
-        `Длинная нота №${held.id} на линии <strong>${LANE_KEYS[laneIndex].label}</strong> отпущена слишком рано (удерживайте минимум 50% длины).`
+        -1,
+        `Длинная нота №${held.id} ${laneHint} отпущена слишком рано (удерживайте минимум 50% длины).`
       );
       return;
     }
 
-    const bucket = held.holdBucket || { label: "Отлично", color: "#ffffff", basePoints: 90 };
-    completeNoteHit(held, bucket.label, bucket.color, bucket.basePoints + 30);
+    const feedback = held.holdFeedback || { label: "Отлично", color: "#ffffff" };
+    completeNoteHit(held, feedback.label, feedback.color);
   }
 
   function update(dt) {
@@ -865,8 +951,8 @@
     for (let i = 0; i < LANE_COUNT; i++) {
       const held = state.holdingByLane[i];
       if (held && held.holding && state.songTime >= held.endTime - 0.02) {
-        const bucket = held.holdBucket || { label: "Идеально", color: "#ffffff", basePoints: 100 };
-        completeNoteHit(held, bucket.label, bucket.color, bucket.basePoints + 40);
+        const feedback = held.holdFeedback || { label: "Идеально", color: "#ffffff" };
+        completeNoteHit(held, feedback.label, feedback.color);
         if (state.phase !== "playing") return;
       }
     }
@@ -875,69 +961,81 @@
     for (const note of state.notes) {
       if (note.hit || note.missed || note.holding) continue;
       if (state.songTime - note.startTime > maxLateSeconds) {
-        loseGame(note);
-        return;
+        registerMistake(
+          note,
+          -1,
+          `Пропущена нота №${note.id}${layout.isTouch ? "" : ` на линии <strong>${LANE_KEYS[note.lane].label}</strong>`}.`
+        );
+        if (state.phase !== "playing") return;
       }
     }
   }
 
   function render() {
-    const laneWidth = CANVAS_WIDTH / LANE_COUNT;
+    const W = layout.width;
+    const H = layout.height;
+    const hitLineY = layout.hitLineY;
+    const tapTileH = layout.tapTileHeight;
+    const holdHeadH = layout.holdHeadHeight;
+    const fallSpeed = layout.fallSpeed;
+    const laneWidth = W / LANE_COUNT;
 
     // 1. Pure black track background
     ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    ctx.fillRect(0, 0, W, H);
 
-    // Subtle neutral lane press feedback
+    // Subtle neutral lane press feedback & red error flashes
     for (let i = 0; i < LANE_COUNT; i++) {
       if (state.laneFlash[i] > 0 || state.lanePressed[i]) {
         const alpha = Math.max(state.laneFlash[i] * 0.14, state.lanePressed[i] ? 0.08 : 0);
         ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-        ctx.fillRect(i * laneWidth, 0, laneWidth, CANVAS_HEIGHT);
+        ctx.fillRect(i * laneWidth, 0, laneWidth, H);
       }
 
       if (state.laneBadFlash[i] > 0) {
-        ctx.fillStyle = `rgba(255, 255, 255, ${state.laneBadFlash[i] * 0.06})`;
-        ctx.fillRect(i * laneWidth, HIT_LINE_Y - TAP_TILE_HEIGHT / 2, laneWidth, TAP_TILE_HEIGHT);
+        ctx.fillStyle = `rgba(220, 38, 38, ${state.laneBadFlash[i] * 0.35})`;
+        ctx.fillRect(i * laneWidth, 0, laneWidth, H);
+        ctx.fillStyle = `rgba(220, 38, 38, ${state.laneBadFlash[i] * 0.65})`;
+        ctx.fillRect(i * laneWidth + 6, hitLineY - tapTileH / 2, laneWidth - 12, tapTileH);
       }
 
       if (state.phase === "lost" && state.wrongLane === i) {
         ctx.fillStyle = "rgba(220, 38, 38, 0.22)";
-        ctx.fillRect(i * laneWidth, 0, laneWidth, CANVAS_HEIGHT);
+        ctx.fillRect(i * laneWidth, 0, laneWidth, H);
 
         ctx.fillStyle = "#dc2626";
-        ctx.fillRect(i * laneWidth + 6, HIT_LINE_Y - TAP_TILE_HEIGHT / 2, laneWidth - 12, TAP_TILE_HEIGHT);
+        ctx.fillRect(i * laneWidth + 6, hitLineY - tapTileH / 2, laneWidth - 12, tapTileH);
         ctx.strokeStyle = "#fca5a5";
         ctx.lineWidth = 2;
         ctx.strokeRect(
           i * laneWidth + 7,
-          HIT_LINE_Y - TAP_TILE_HEIGHT / 2 + 1,
+          hitLineY - tapTileH / 2 + 1,
           laneWidth - 14,
-          TAP_TILE_HEIGHT - 2
+          tapTileH - 2
         );
       }
     }
 
     // 2. Neutral hit zone & target line near the bottom
-    const tolerancePx = (HIT_WINDOW_MS / 1000) * FALL_SPEED;
+    const tolerancePx = (HIT_WINDOW_MS / 1000) * fallSpeed;
     ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
-    ctx.fillRect(0, HIT_LINE_Y - TAP_TILE_HEIGHT / 2, CANVAS_WIDTH, TAP_TILE_HEIGHT);
+    ctx.fillRect(0, hitLineY - tapTileH / 2, W, tapTileH);
 
     ctx.save();
     ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
     ctx.setLineDash([4, 4]);
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(0, HIT_LINE_Y - tolerancePx * 0.5);
-    ctx.lineTo(CANVAS_WIDTH, HIT_LINE_Y - tolerancePx * 0.5);
-    ctx.moveTo(0, HIT_LINE_Y + tolerancePx * 0.5);
-    ctx.lineTo(CANVAS_WIDTH, HIT_LINE_Y + tolerancePx * 0.5);
+    ctx.moveTo(0, hitLineY - tolerancePx * 0.5);
+    ctx.lineTo(W, hitLineY - tolerancePx * 0.5);
+    ctx.moveTo(0, hitLineY + tolerancePx * 0.5);
+    ctx.lineTo(W, hitLineY + tolerancePx * 0.5);
     ctx.stroke();
     ctx.restore();
 
     // Main horizontal target line
     ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, HIT_LINE_Y - 1.5, CANVAS_WIDTH, 3);
+    ctx.fillRect(0, hitLineY - 1.5, W, 3);
 
     // 3. Vertical lane dividers
     ctx.strokeStyle = "#262626";
@@ -945,7 +1043,7 @@
     for (let i = 1; i < LANE_COUNT; i++) {
       ctx.beginPath();
       ctx.moveTo(i * laneWidth + 0.5, 0);
-      ctx.lineTo(i * laneWidth + 0.5, CANVAS_HEIGHT);
+      ctx.lineTo(i * laneWidth + 0.5, H);
       ctx.stroke();
     }
 
@@ -954,63 +1052,63 @@
       ctx.strokeStyle = "#3a3a3a";
       ctx.lineWidth = 1.5;
       for (const beatTime of state.bpmBeatTimes) {
-        const y = HIT_LINE_Y - (beatTime - state.songTime) * FALL_SPEED;
-        if (y < -4 || y > CANVAS_HEIGHT + 4) continue;
+        const y = hitLineY - (beatTime - state.songTime) * fallSpeed;
+        if (y < -4 || y > H + 4) continue;
         const lineY = Math.round(y) + 0.5;
         ctx.beginPath();
         ctx.moveTo(0, lineY);
-        ctx.lineTo(CANVAS_WIDTH, lineY);
+        ctx.lineTo(W, lineY);
         ctx.stroke();
       }
     }
 
     // 4. Falling white rectangular notes (tap & hold)
-    const tileMarginX = 6;
+    const tileMarginX = Math.max(4, Math.round(laneWidth * 0.05));
     const tileWidth = laneWidth - tileMarginX * 2;
 
     for (const note of state.notes) {
       if (note.hit) continue;
 
-      const headCenterY = HIT_LINE_Y - (note.startTime - state.songTime) * FALL_SPEED;
+      const headCenterY = hitLineY - (note.startTime - state.songTime) * fallSpeed;
       const x = note.lane * laneWidth + tileMarginX;
 
       if (!note.isHold) {
-        const topY = headCenterY - TAP_TILE_HEIGHT / 2;
-        const bottomY = headCenterY + TAP_TILE_HEIGHT / 2;
-        if (bottomY < -20 || topY > CANVAS_HEIGHT + 20) continue;
+        const topY = headCenterY - tapTileH / 2;
+        const bottomY = headCenterY + tapTileH / 2;
+        if (bottomY < -20 || topY > H + 20) continue;
 
         if (note.missed) {
           ctx.fillStyle = "#dc2626";
-          ctx.fillRect(x, topY, tileWidth, TAP_TILE_HEIGHT);
+          ctx.fillRect(x, topY, tileWidth, tapTileH);
           ctx.strokeStyle = "#fca5a5";
           ctx.lineWidth = 2;
-          ctx.strokeRect(x + 1, topY + 1, tileWidth - 2, TAP_TILE_HEIGHT - 2);
+          ctx.strokeRect(x + 1, topY + 1, tileWidth - 2, tapTileH - 2);
         } else {
           ctx.fillStyle = "#ffffff";
-          ctx.fillRect(x, topY, tileWidth, TAP_TILE_HEIGHT);
+          ctx.fillRect(x, topY, tileWidth, tapTileH);
           // Crisp dark outer contour so adjacent notes on the same lane never merge
           ctx.strokeStyle = "#000000";
           ctx.lineWidth = 2.5;
-          ctx.strokeRect(x + 1.25, topY + 1.25, tileWidth - 2.5, TAP_TILE_HEIGHT - 2.5);
+          ctx.strokeRect(x + 1.25, topY + 1.25, tileWidth - 2.5, tapTileH - 2.5);
           ctx.strokeStyle = "#666666";
           ctx.lineWidth = 1;
-          ctx.strokeRect(x + 3.5, topY + 3.5, tileWidth - 7, TAP_TILE_HEIGHT - 7);
+          ctx.strokeRect(x + 3.5, topY + 3.5, tileWidth - 7, tapTileH - 7);
         }
 
         ctx.fillStyle = note.missed ? "rgba(255, 255, 255, 0.75)" : "rgba(0, 0, 0, 0.35)";
-        ctx.fillRect(x + 14, headCenterY - 1, tileWidth - 28, 2);
+        ctx.fillRect(x + 14, headCenterY - 1, Math.max(8, tileWidth - 28), 2);
       } else {
-        const tailY = HIT_LINE_Y - (note.endTime - state.songTime) * FALL_SPEED;
-        const headBottomY = headCenterY + HOLD_HEAD_HEIGHT / 2;
-        const visibleBottomY = note.holding ? HIT_LINE_Y : headBottomY;
+        const tailY = hitLineY - (note.endTime - state.songTime) * fallSpeed;
+        const headBottomY = headCenterY + holdHeadH / 2;
+        const visibleBottomY = note.holding ? hitLineY : headBottomY;
         const visibleTopY = Math.min(tailY, visibleBottomY - 4);
 
-        if (headBottomY < -20 || visibleTopY > CANVAS_HEIGHT + 20) continue;
+        if (headBottomY < -20 || visibleTopY > H + 20) continue;
 
         // Hold body bar extending from tailY to visibleBottomY
-        const bodyMargin = 16;
+        const bodyMargin = Math.max(10, Math.round(tileWidth * 0.15));
         const bodyX = x + bodyMargin;
-        const bodyW = tileWidth - bodyMargin * 2;
+        const bodyW = Math.max(10, tileWidth - bodyMargin * 2);
         const bodyH = Math.max(4, visibleBottomY - visibleTopY);
 
         if (note.missed) {
@@ -1027,61 +1125,86 @@
           ctx.strokeRect(bodyX + 1, visibleTopY + 1, Math.max(1, bodyW - 2), Math.max(1, bodyH - 2));
         }
 
-        // Head block aligned at headCenterY (or anchored at HIT_LINE_Y while holding)
-        const headDrawCenterY = note.holding ? HIT_LINE_Y : headCenterY;
-        const headTopY = headDrawCenterY - HOLD_HEAD_HEIGHT / 2;
+        // Head block aligned at headCenterY (or anchored at hitLineY while holding)
+        const headDrawCenterY = note.holding ? hitLineY : headCenterY;
+        const headTopY = headDrawCenterY - holdHeadH / 2;
 
         if (note.missed) {
           ctx.fillStyle = "#dc2626";
-          ctx.fillRect(x, headTopY, tileWidth, HOLD_HEAD_HEIGHT);
+          ctx.fillRect(x, headTopY, tileWidth, holdHeadH);
           ctx.strokeStyle = "#fca5a5";
           ctx.lineWidth = 2;
-          ctx.strokeRect(x + 1, headTopY + 1, tileWidth - 2, HOLD_HEAD_HEIGHT - 2);
+          ctx.strokeRect(x + 1, headTopY + 1, tileWidth - 2, holdHeadH - 2);
         } else {
           ctx.fillStyle = "#ffffff";
-          ctx.fillRect(x, headTopY, tileWidth, HOLD_HEAD_HEIGHT);
+          ctx.fillRect(x, headTopY, tileWidth, holdHeadH);
           ctx.strokeStyle = "#000000";
           ctx.lineWidth = 2.5;
-          ctx.strokeRect(x + 1.25, headTopY + 1.25, tileWidth - 2.5, HOLD_HEAD_HEIGHT - 2.5);
+          ctx.strokeRect(x + 1.25, headTopY + 1.25, tileWidth - 2.5, holdHeadH - 2.5);
           ctx.strokeStyle = "#666666";
           ctx.lineWidth = 1;
-          ctx.strokeRect(x + 3.5, headTopY + 3.5, tileWidth - 7, HOLD_HEAD_HEIGHT - 7);
+          ctx.strokeRect(x + 3.5, headTopY + 3.5, tileWidth - 7, holdHeadH - 7);
         }
 
         ctx.fillStyle = note.missed ? "rgba(255, 255, 255, 0.75)" : "rgba(0, 0, 0, 0.4)";
-        ctx.fillRect(x + 14, headDrawCenterY - 1, tileWidth - 28, 2);
+        ctx.fillRect(x + 14, headDrawCenterY - 1, Math.max(8, tileWidth - 28), 2);
       }
     }
 
-    // 5. Bottom key labels bar
-    const footerTop = HIT_LINE_Y + TAP_TILE_HEIGHT / 2 + 8;
-    const footerHeight = CANVAS_HEIGHT - footerTop;
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, footerTop, CANVAS_WIDTH, footerHeight);
+    // 5. Bottom key labels bar (desktop keyboard mode only; hidden on touch/phones)
+    if (!layout.isTouch) {
+      const footerTop = hitLineY + tapTileH / 2 + 8;
+      const footerHeight = Math.max(44, H - footerTop);
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, footerTop, W, footerHeight);
 
-    ctx.fillStyle = "#333333";
-    ctx.fillRect(0, footerTop, CANVAS_WIDTH, 1);
+      ctx.fillStyle = "#333333";
+      ctx.fillRect(0, footerTop, W, 1);
 
-    for (let i = 0; i < LANE_COUNT; i++) {
-      const cx = i * laneWidth + laneWidth / 2;
-      const cy = footerTop + footerHeight / 2;
-      const isErrorLane =
-        state.phase === "lost" &&
-        (state.wrongLane === i || (state.missedNote && state.missedNote.lane === i));
-      const isActive = state.lanePressed[i] || state.laneFlash[i] > 0.3;
+      for (let i = 0; i < LANE_COUNT; i++) {
+        const cx = i * laneWidth + laneWidth / 2;
+        const cy = footerTop + footerHeight / 2;
+        const isErrorLane =
+          (state.phase === "lost" &&
+            (state.wrongLane === i || (state.missedNote && state.missedNote.lane === i))) ||
+          state.laneBadFlash[i] > 0.25;
+        const isActive = state.lanePressed[i] || state.laneFlash[i] > 0.3;
 
-      ctx.fillStyle = isErrorLane ? "#dc2626" : isActive ? "#ffffff" : "#0a0a0a";
-      ctx.fillRect(cx - 21, cy - 19, 42, 38);
+        ctx.fillStyle = isErrorLane ? "#dc2626" : isActive ? "#ffffff" : "#0a0a0a";
+        ctx.fillRect(cx - 21, cy - 19, 42, 38);
 
-      ctx.strokeStyle = isErrorLane ? "#fca5a5" : isActive ? "#ffffff" : "#525252";
-      ctx.lineWidth = isErrorLane ? 1.5 : 1;
-      ctx.strokeRect(cx - 20.5, cy - 18.5, 41, 37);
+        ctx.strokeStyle = isErrorLane ? "#fca5a5" : isActive ? "#ffffff" : "#525252";
+        ctx.lineWidth = isErrorLane ? 1.5 : 1;
+        ctx.strokeRect(cx - 20.5, cy - 18.5, 41, 37);
 
-      ctx.fillStyle = isErrorLane ? "#ffffff" : isActive ? "#000000" : "#ffffff";
-      ctx.font = "600 17px 'Segoe UI', system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(LANE_KEYS[i].label, cx, cy + 1);
+        ctx.fillStyle = isErrorLane ? "#ffffff" : isActive ? "#000000" : "#ffffff";
+        ctx.font = "600 17px 'Segoe UI', system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(LANE_KEYS[i].label, cx, cy + 1);
+      }
+    }
+
+    // 5b. Minimal 3-lives indicator at top-right while playing
+    if (state.phase === "playing") {
+      const boxSize = 11;
+      const gap = 6;
+      const totalW = MAX_LIVES * boxSize + (MAX_LIVES - 1) * gap;
+      const startX = W - totalW - 14;
+      const startY = 14;
+      for (let i = 0; i < MAX_LIVES; i++) {
+        const lx = startX + i * (boxSize + gap);
+        if (i < state.lives) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(lx, startY, boxSize, boxSize);
+        } else {
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(lx, startY, boxSize, boxSize);
+          ctx.strokeStyle = "#404040";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(lx + 0.5, startY + 0.5, boxSize - 1, boxSize - 1);
+        }
+      }
     }
 
     // 6. Floating hit judgments
@@ -1113,12 +1236,16 @@
     songsListEl.innerHTML = "";
 
     // Built-in Random 50-note song row
+    const randomStars = window.PianoSongs.getSongStars("random");
     const randomRow = document.createElement("div");
     randomRow.className = `song-row ${state.mode === "random" ? "active" : ""}`;
     randomRow.innerHTML = `
       <div class="song-info">
-        <div class="song-title">Случайная песня</div>
-        <div class="song-meta">50 нот · случайные клавиши и ритм</div>
+        <div class="song-title-row">
+          <div class="song-title">Случайная песня</div>
+          <span class="song-stars ${randomStars === 0 ? "empty" : ""}">${window.PianoSongs.formatStarsText(randomStars)}</span>
+        </div>
+        <div class="song-meta">50 нот · случайные дорожки и ритм</div>
       </div>
       <div class="song-row-actions">
         <button class="btn btn-secondary btn-compact" type="button" data-action="play-random">Играть</button>
@@ -1150,9 +1277,20 @@
       const info = document.createElement("div");
       info.className = "song-info";
 
+      const titleRow = document.createElement("div");
+      titleRow.className = "song-title-row";
+
       const title = document.createElement("div");
       title.className = "song-title";
       title.textContent = song.name;
+
+      const starsCount = window.PianoSongs.getSongStars(song.id);
+      const starsEl = document.createElement("span");
+      starsEl.className = `song-stars ${starsCount === 0 ? "empty" : ""}`;
+      starsEl.textContent = window.PianoSongs.formatStarsText(starsCount);
+
+      titleRow.appendChild(title);
+      titleRow.appendChild(starsEl);
 
       const meta = document.createElement("div");
       meta.className = "song-meta";
@@ -1160,7 +1298,7 @@
       const audioLabel = song.hasAudio && song.audioFileName ? ` · аудио: ${song.audioFileName}` : "";
       meta.textContent = `${song.notes.length} нот · ${durText}${audioLabel}`;
 
-      info.appendChild(title);
+      info.appendChild(titleRow);
       info.appendChild(meta);
 
       const actions = document.createElement("div");
@@ -1245,10 +1383,18 @@
       songsMenuSubtextEl.textContent = `Выберите сохранённую песню или создайте новую в редакторе ритма. При игре клавиши (${formatKeysPlain()}) и высота нот назначаются случайно.`;
     }
     if (state.phase === "idle" && !overlayEl.classList.contains("hidden")) {
-      modalDescEl.innerHTML =
-        state.mode === "custom"
-          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
-          : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`;
+      if (layout.isTouch) {
+        modalDescEl.innerHTML =
+          state.mode === "custom"
+            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте на дорожку, когда белая нота оказывается посередине линии внизу. У вас 3 жизни.`
+            : "Нажимайте на дорожку, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты удерживайте минимум на 50%. У вас 3 жизни.";
+      } else {
+        modalDescEl.innerHTML =
+          state.mode === "custom"
+            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу. У вас 3 жизни.`
+            : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты удерживайте минимум на 50%. У вас 3 жизни.`;
+      }
+      startBtn.textContent = layout.isTouch ? "Начать" : "Начать (Space)";
     }
   }
 
@@ -1376,13 +1522,17 @@
     restartBtn.classList.remove("hidden");
     appRootEl.classList.remove("editor-open");
 
+    setPlayingUi(false);
     resetGameState();
     showOverlay({
       title: state.activeSongTitle,
-      desc:
-        state.mode === "custom"
-          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
-          : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`,
+      desc: layout.isTouch
+        ? state.mode === "custom"
+          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте на дорожку, когда нота оказывается посередине линии внизу. У вас 3 жизни.`
+          : "Нажимайте на дорожку, когда белая нота оказывается <strong>посередине линии</strong> внизу. У вас 3 жизни."
+        : state.mode === "custom"
+          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу. У вас 3 жизни.`
+          : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. У вас 3 жизни.`,
       buttonText: "Начать (Space)",
       showSummary: false,
     });
@@ -1456,6 +1606,22 @@
       return;
     }
 
+    if (event.code === "Escape" && state.phase === "playing") {
+      event.preventDefault();
+      stopAllHeldVoices();
+      stopGameAudio();
+      state.phase = "idle";
+      setPlayingUi(false);
+      resetGameState();
+      showOverlay({
+        title: state.activeSongTitle,
+        desc: `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. У вас 3 жизни.`,
+        buttonText: "Начать (Space)",
+        showSummary: false,
+      });
+      return;
+    }
+
     if (event.code === "Space" || event.code === "Enter") {
       if (state.phase !== "playing") {
         event.preventDefault();
@@ -1494,9 +1660,10 @@
 
   canvas.addEventListener("pointerdown", (event) => {
     if (state.phase !== "playing") return;
+    event.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    const relX = ((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH;
-    const lane = Math.max(0, Math.min(LANE_COUNT - 1, Math.floor(relX / (CANVAS_WIDTH / LANE_COUNT))));
+    const relX = event.clientX - rect.left;
+    const lane = Math.max(0, Math.min(LANE_COUNT - 1, Math.floor((relX / rect.width) * LANE_COUNT)));
     state.pointerLaneById.set(event.pointerId, lane);
     syncLanePressedState(lane);
     handleLanePress(lane);
@@ -1650,7 +1817,15 @@
     }
   });
 
+  window.addEventListener("resize", () => {
+    if (!window.PianoEditor.isOpen()) {
+      updateCanvasLayout();
+      syncKeybindDisplays();
+    }
+  });
+
   // Initial render
+  updateCanvasLayout();
   syncKeybindDisplays();
   resetGameState();
   state.rafId = requestAnimationFrame(gameLoop);
