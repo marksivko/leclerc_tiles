@@ -179,7 +179,8 @@
 
   function laneRect(lane) {
     const clamped = Math.max(0, Math.min(LANE_COUNT - 1, lane | 0));
-    const rowTop = TRACK_TOP + clamped * LANE_ROW_HEIGHT;
+    const visualRow = LANE_COUNT - 1 - clamped; // 0 (F) at bottom -> 3 (J) at top
+    const rowTop = TRACK_TOP + visualRow * LANE_ROW_HEIGHT;
     return {
       rowTop,
       rowHeight: LANE_ROW_HEIGHT,
@@ -189,7 +190,11 @@
   }
 
   function yToLane(y) {
-    return Math.max(0, Math.min(LANE_COUNT - 1, Math.floor((y - TRACK_TOP) / LANE_ROW_HEIGHT)));
+    const visualRow = Math.max(
+      0,
+      Math.min(LANE_COUNT - 1, Math.floor((y - TRACK_TOP) / LANE_ROW_HEIGHT))
+    );
+    return LANE_COUNT - 1 - visualRow;
   }
 
   function clearEditorAudioElement() {
@@ -1007,12 +1012,13 @@
     const startSec = Math.floor(editorState.scrollMs / 1000);
     const endSec = Math.ceil((editorState.scrollMs + visibleMs) / 1000);
 
-    // 0. Four horizontal lane backgrounds & dividers
+    // 0. Four horizontal lane backgrounds & dividers (top-to-bottom: J, H, G, F)
     for (let l = 0; l < LANE_COUNT; l++) {
       const { rowTop, rowHeight } = laneRect(l);
-      ctx.fillStyle = l % 2 === 0 ? "#000000" : "#0a0a0a";
+      const visualRow = LANE_COUNT - 1 - l;
+      ctx.fillStyle = visualRow % 2 === 0 ? "#000000" : "#0a0a0a";
       ctx.fillRect(LANE_LABEL_WIDTH, rowTop, TIMELINE_WIDTH, rowHeight);
-      if (l > 0) {
+      if (rowTop > TRACK_TOP) {
         ctx.fillStyle = "#222222";
         ctx.fillRect(LANE_LABEL_WIDTH, rowTop, TIMELINE_WIDTH, 1);
       }
@@ -1331,8 +1337,9 @@
 
     for (let l = 0; l < LANE_COUNT; l++) {
       const { rowTop, rowHeight } = laneRect(l);
+      const visualRow = LANE_COUNT - 1 - l;
       const isRecHeld = Boolean(editorState.recActiveNotes[l]);
-      ctx.fillStyle = isRecHeld ? "#ffffff" : l % 2 === 0 ? "#0a0a0a" : "#121212";
+      ctx.fillStyle = isRecHeld ? "#ffffff" : visualRow % 2 === 0 ? "#0a0a0a" : "#121212";
       ctx.fillRect(0, rowTop, LANE_LABEL_WIDTH - 1, rowHeight);
 
       ctx.fillStyle = "#262626";
@@ -1536,8 +1543,8 @@
     // 2. Check Note block
     const hitNote = hitTestNote(x, y);
     if (hitNote) {
-      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-      if (additive) {
+      const ctrlAdditive = event.ctrlKey || event.metaKey;
+      if (ctrlAdditive) {
         if (editorState.selectedNoteUids.has(hitNote.note.uid)) {
           editorState.selectedNoteUids.delete(hitNote.note.uid);
         } else {
@@ -1548,6 +1555,7 @@
         return;
       }
 
+      const prevSelectedUids = new Set(editorState.selectedNoteUids);
       const isAlreadyInMultiSelection =
         editorState.selectedNoteUids.has(hitNote.note.uid) && editorState.selectedNoteUids.size > 1;
 
@@ -1578,6 +1586,8 @@
           startClientX: event.clientX,
           preSnapshot: captureSnapshot(),
           changed: false,
+          shiftToggleUid: event.shiftKey ? hitNote.note.uid : undefined,
+          prevSelectedUids,
         };
         return;
       }
@@ -1595,6 +1605,8 @@
         origLane: hitNote.note.lane,
         preSnapshot: captureSnapshot(),
         changed: false,
+        shiftToggleUid: event.shiftKey ? hitNote.note.uid : undefined,
+        prevSelectedUids,
       };
       return;
     }
@@ -1693,10 +1705,13 @@
       }
 
       if (editorState.drag.type === "move-group") {
-        const snappedPrimary = snapValue(editorState.drag.primaryOrigStartMs + dMs);
-        let deltaMs = snappedPrimary - editorState.drag.primaryOrigStartMs;
-        if (editorState.drag.minOrigStartMs + deltaMs < 0) {
-          deltaMs = -editorState.drag.minOrigStartMs;
+        let deltaMs = 0;
+        if (!event.shiftKey) {
+          const snappedPrimary = snapValue(editorState.drag.primaryOrigStartMs + dMs);
+          deltaMs = snappedPrimary - editorState.drag.primaryOrigStartMs;
+          if (editorState.drag.minOrigStartMs + deltaMs < 0) {
+            deltaMs = -editorState.drag.minOrigStartMs;
+          }
         }
         const rawDeltaLane = yToLane(localY) - editorState.drag.primaryOrigLane;
         const deltaLane = Math.max(
@@ -1731,7 +1746,9 @@
       const prevLane = note.lane;
 
       if (editorState.drag.type === "move") {
-        note.startMs = Math.max(0, snapValue(editorState.drag.origStartMs + dMs));
+        note.startMs = event.shiftKey
+          ? editorState.drag.origStartMs
+          : Math.max(0, snapValue(editorState.drag.origStartMs + dMs));
         note.lane = yToLane(localY);
       } else if (editorState.drag.type === "resize-right") {
         const newEnd = snapValue(editorState.drag.origStartMs + editorState.drag.origDurationMs + dMs);
@@ -1784,6 +1801,19 @@
           }
           setCursorMs(xToMs(drag.startX));
         }
+        syncInspector();
+        return;
+      }
+
+      if (!drag.changed && drag.shiftToggleUid !== undefined && drag.prevSelectedUids) {
+        const nextSel = new Set(drag.prevSelectedUids);
+        if (nextSel.has(drag.shiftToggleUid)) {
+          nextSel.delete(drag.shiftToggleUid);
+        } else {
+          nextSel.add(drag.shiftToggleUid);
+        }
+        editorState.selectedNoteUids = nextSel;
+        editorState.lastSelectedKind = "note";
         syncInspector();
         return;
       }
