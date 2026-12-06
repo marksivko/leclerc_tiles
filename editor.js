@@ -719,7 +719,14 @@
     }
   }
 
-  function stopPreview() {
+  function stopPreview({ keepPosition = false } = {}) {
+    if (keepPosition && editorState.previewing) {
+      const pauseMs =
+        editorState.audioObjectUrl && !editorState.audioElement.paused
+          ? editorState.audioElement.currentTime * 1000
+          : editorState.previewTimeMs;
+      setCursorMs(pauseMs);
+    }
     editorState.previewing = false;
     editorState.previewTimeMs = 0;
     editorState.previewPlayedUids.clear();
@@ -727,7 +734,7 @@
       editorState.audioElement.pause();
       editorState.audioElement.currentTime = editorState.cursorMs / 1000;
     }
-    previewToggleBtn.textContent = "Прослушать";
+    previewToggleBtn.textContent = "Прослушать (Space)";
   }
 
   function startPreview() {
@@ -737,6 +744,9 @@
     stopRecording();
     stopBpmRecording();
     ensureAudioContext();
+    if (document.activeElement && document.activeElement.blur) {
+      document.activeElement.blur();
+    }
     const startFromMs = editorState.cursorMs;
     editorState.previewing = true;
     editorState.previewOriginPerfMs = performance.now() - startFromMs;
@@ -748,7 +758,7 @@
         editorState.previewPlayedUids.add(n.uid);
       }
     }
-    previewToggleBtn.textContent = "Стоп";
+    previewToggleBtn.textContent = "Пауза (Space)";
 
     if (editorState.audioObjectUrl) {
       const canPlayAudio =
@@ -947,7 +957,7 @@
         }
       }
       sweepOldNotesUpTo(stopMs);
-      setCursorMs(stopMs);
+      setCursorMs(editorState.recOffsetMs, true);
     }
     if (editorState.audioObjectUrl && editorState.bpmRecordPhase === "idle") {
       editorState.audioElement.pause();
@@ -2095,7 +2105,7 @@
 
   previewToggleBtn.addEventListener("click", () => {
     if (editorState.previewing) {
-      stopPreview();
+      stopPreview({ keepPosition: true });
     } else {
       startPreview();
     }
@@ -2323,6 +2333,17 @@
         event.preventDefault();
         if (!event.repeat) {
           handleBpmPressDown();
+        }
+        return;
+      }
+      if (editorState.recordPhase === "idle") {
+        event.preventDefault();
+        if (!event.repeat) {
+          if (editorState.previewing) {
+            stopPreview({ keepPosition: true });
+          } else {
+            startPreview();
+          }
         }
         return;
       }
