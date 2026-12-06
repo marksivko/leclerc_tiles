@@ -367,6 +367,16 @@ body {
   color: var(--text-muted);
 }
 
+.songs-io-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.songs-io-row .btn {
+  flex: 1 1 auto;
+}
+
 /* Key Bindings */
 .keybind-grid {
   display: grid;

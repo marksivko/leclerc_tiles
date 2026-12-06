@@ -130,6 +130,9 @@
   const songsMenuSubtextEl = document.getElementById("songs-menu-subtext");
   const closeSongsBtn = document.getElementById("close-songs-btn");
   const songsListEl = document.getElementById("songs-list");
+  const importSongsInput = document.getElementById("import-songs-input");
+  const importSongsBtn = document.getElementById("import-songs-btn");
+  const exportAllSongsBtn = document.getElementById("export-all-songs-btn");
   const newSongFromMenuBtn = document.getElementById("new-song-from-menu-btn");
 
   const keysOverlayEl = document.getElementById("keys-overlay");
@@ -1179,6 +1182,22 @@
         openEditorForSong(song);
       });
 
+      const exportBtn = document.createElement("button");
+      exportBtn.className = "btn btn-secondary btn-compact";
+      exportBtn.type = "button";
+      exportBtn.textContent = "Эксп.";
+      exportBtn.title = "Экспортировать песню в .json";
+      exportBtn.addEventListener("click", async () => {
+        exportBtn.disabled = true;
+        try {
+          const payload = await window.PianoSongs.exportSongsToPayload([song.id]);
+          const safeName = song.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40) || "song";
+          downloadJsonFile(payload, `${safeName}.json`);
+        } finally {
+          exportBtn.disabled = false;
+        }
+      });
+
       const delBtn = document.createElement("button");
       delBtn.className = "btn btn-secondary btn-compact";
       delBtn.type = "button";
@@ -1195,6 +1214,7 @@
 
       actions.appendChild(playBtn);
       actions.appendChild(editBtn);
+      actions.appendChild(exportBtn);
       actions.appendChild(delBtn);
 
       row.appendChild(info);
@@ -1550,6 +1570,59 @@
     syncKeybindDisplays();
   });
 
+  function downloadJsonFile(data, filename) {
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  importSongsBtn.addEventListener("click", () => {
+    importSongsInput.click();
+  });
+
+  importSongsInput.addEventListener("change", async () => {
+    const file = importSongsInput.files && importSongsInput.files[0];
+    importSongsInput.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const payload = JSON.parse(text);
+      const count = await window.PianoSongs.importSongsFromPayload(payload, { skipExisting: false });
+      renderSongsMenu();
+      songsMenuSubtextEl.textContent =
+        count > 0
+          ? `Импортировано песен: ${count}.`
+          : "В выбранном файле не найдено песен.";
+    } catch {
+      songsMenuSubtextEl.textContent = "Ошибка чтения файла .json.";
+    }
+  });
+
+  exportAllSongsBtn.addEventListener("click", async () => {
+    const customSongs = window.PianoSongs.loadCustomSongs();
+    if (customSongs.length === 0) {
+      songsMenuSubtextEl.textContent = "Нет сохранённых песен для экспорта.";
+      return;
+    }
+    exportAllSongsBtn.disabled = true;
+    try {
+      const payload = await window.PianoSongs.exportSongsToPayload();
+      downloadJsonFile(payload, "builtin_songs.json");
+      songsMenuSubtextEl.textContent =
+        "Скачан файл builtin_songs.json — загрузите его в корень репозитория GitHub рядом с index.html.";
+    } catch {
+      songsMenuSubtextEl.textContent = "Не удалось экспортировать песни.";
+    } finally {
+      exportAllSongsBtn.disabled = false;
+    }
+  });
+
   newSongFromMenuBtn.addEventListener("click", () => {
     openEditorForSong(null);
   });
@@ -1581,4 +1654,14 @@
   syncKeybindDisplays();
   resetGameState();
   state.rafId = requestAnimationFrame(gameLoop);
+
+  // Auto-load songs bundled in builtin_songs.json (e.g. on GitHub Pages)
+  window.PianoSongs.loadBuiltinSongsFromServer().then((count) => {
+    if (count > 0) {
+      syncCurrentSongHeader();
+      if (!songsOverlayEl.classList.contains("hidden")) {
+        renderSongsMenu();
+      }
+    }
+  });
 })();

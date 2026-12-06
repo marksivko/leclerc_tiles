@@ -194,6 +194,124 @@
     return `${(maxEndMs / 1000).toFixed(1)} с`;
   }
 
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(reader.error || new Error("Ошибка чтения аудиофайла"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    const commaIdx = dataUrl.indexOf(",");
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+);base64/i);
+    const mime = mimeMatch ? mimeMatch[1] : "audio/mpeg";
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function exportSongsToPayload(songIds = null) {
+    const allSongs = loadCustomSongs();
+    const targetSongs =
+      Array.isArray(songIds) && songIds.length > 0
+        ? allSongs.filter((s) => songIds.includes(s.id))
+        : allSongs;
+
+    const exported = [];
+    for (const song of targetSongs) {
+      let audioDataUrl = null;
+      if (song.hasAudio) {
+        const record = await loadSongAudio(song.id);
+        if (record && record.blob) {
+          audioDataUrl = await blobToDataUrl(record.blob);
+        }
+      }
+      exported.push({
+        id: song.id,
+        name: song.name,
+        updatedAt: song.updatedAt,
+        notes: normalizeNotes(song.notes),
+        bpmBeats: normalizeBpmBeats(song.bpmBeats),
+        hasAudio: Boolean(audioDataUrl),
+        audioFileName: audioDataUrl ? song.audioFileName : null,
+        audioDurationMs: audioDataUrl ? song.audioDurationMs : 0,
+        audioDataUrl,
+      });
+    }
+
+    return {
+      version: 1,
+      exportedAt: Date.now(),
+      songs: exported,
+    };
+  }
+
+  async function importSongsFromPayload(payload, { skipExisting = false } = {}) {
+    if (!payload || typeof payload !== "object") return 0;
+    const rawList = Array.isArray(payload.songs)
+      ? payload.songs
+      : Array.isArray(payload)
+        ? payload
+        : payload.notes
+          ? [payload]
+          : [];
+
+    const existingIds = new Set(loadCustomSongs().map((s) => s.id));
+    let importedCount = 0;
+
+    for (const item of rawList) {
+      if (!item || !Array.isArray(item.notes)) continue;
+      if (skipExisting && item.id && existingIds.has(item.id)) continue;
+
+      let audioBlob = null;
+      if (typeof item.audioDataUrl === "string" && item.audioDataUrl.startsWith("data:")) {
+        try {
+          audioBlob = dataUrlToBlob(item.audioDataUrl);
+        } catch {
+          audioBlob = null;
+        }
+      }
+
+      const hasAudio = Boolean(audioBlob);
+      const saved = upsertCustomSong({
+        id: item.id || undefined,
+        name: item.name || "Импортированная песня",
+        notes: item.notes,
+        bpmBeats: item.bpmBeats || [],
+        hasAudio,
+        audioFileName: hasAudio ? item.audioFileName || "audio" : null,
+        audioDurationMs: hasAudio ? item.audioDurationMs || 0 : 0,
+      });
+
+      if (audioBlob) {
+        await saveSongAudio(saved.id, audioBlob, saved.audioFileName, saved.audioDurationMs);
+      }
+      existingIds.add(saved.id);
+      importedCount += 1;
+    }
+
+    return importedCount;
+  }
+
+  async function loadBuiltinSongsFromServer() {
+    try {
+      const response = await fetch("builtin_songs.json", { cache: "no-cache" });
+      if (!response.ok) return 0;
+      const payload = await response.json();
+      return await importSongsFromPayload(payload, { skipExisting: true });
+    } catch {
+      return 0;
+    }
+  }
+
   window.PianoSongs = {
     loadCustomSongs,
     saveCustomSongs,
@@ -206,5 +324,8 @@
     saveSongAudio,
     loadSongAudio,
     deleteSongAudio,
+    exportSongsToPayload,
+    importSongsFromPayload,
+    loadBuiltinSongsFromServer,
   };
 })();

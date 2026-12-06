@@ -112,6 +112,15 @@
               Выберите сохранённую песню или создайте новую в редакторе ритма. При игре клавиши (F, G, H, J) и высота нот назначаются случайно.
             </p>
             <div class="songs-list" id="songs-list"></div>
+            <div class="songs-io-row">
+              <input id="import-songs-input" type="file" accept=".json,application/json" class="hidden" />
+              <button id="import-songs-btn" class="btn btn-secondary btn-compact" type="button">
+                Импорт (.json)
+              </button>
+              <button id="export-all-songs-btn" class="btn btn-secondary btn-compact" type="button">
+                Экспорт для GitHub (builtin_songs.json)
+              </button>
+            </div>
             <button id="new-song-from-menu-btn" class="btn btn-primary" type="button">
               + Создать новую песню
             </button>
