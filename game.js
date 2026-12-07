@@ -1752,10 +1752,11 @@
     settingsOverlayEl.classList.remove("hidden");
   }
 
-  function closeSettingsMenu() {
+  function closeSettingsMenu({ reopenSongsIfIdle = false } = {}) {
     listeningLaneIndex = -1;
     settingsOverlayEl.classList.add("hidden");
     if (
+      reopenSongsIfIdle &&
       state.phase === "idle" &&
       overlayEl.classList.contains("hidden") &&
       songsOverlayEl.classList.contains("hidden") &&
@@ -1873,7 +1874,7 @@
           keybindStatusEl.textContent = "Назначение отменено. Выберите линию или закройте окно.";
           renderKeybindSlots();
         } else {
-          closeSettingsMenu();
+          closeSettingsMenu({ reopenSongsIfIdle: true });
         }
         return;
       }
@@ -2020,7 +2021,7 @@
   });
 
   closeSettingsBtn.addEventListener("click", () => {
-    closeSettingsMenu();
+    closeSettingsMenu({ reopenSongsIfIdle: true });
   });
 
   adminLoginBtn.addEventListener("click", () => {
