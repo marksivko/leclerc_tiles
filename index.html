@@ -4,58 +4,40 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Piano Tiles — Прототип</title>
-  <link rel="stylesheet" href="style.css?v=20261207-2" />
+  <link rel="stylesheet" href="style.css?v=20261207-3" />
 </head>
 <body>
   <div class="app" id="app-root">
     <header class="hud">
       <div class="hud-left">
-        <h1>Piano Tiles</h1>
-        <span class="badge" id="current-song-badge">Случайная · 50 нот</span>
-      </div>
-      <div class="hud-stats" id="hud-stats">
-        <div class="stat">
-          <span class="stat-label">Прогресс</span>
-          <span class="stat-value" id="progress-value">0 / 50</span>
-        </div>
+        <span class="hud-song-title" id="current-song-badge">Piano Tiles</span>
       </div>
       <div class="hud-actions">
-        <button id="songs-menu-btn" class="btn btn-secondary" type="button">
+        <button id="songs-menu-btn" class="btn btn-secondary btn-compact admin-only hidden" type="button">
           Песни
         </button>
-        <button id="open-editor-btn" class="btn btn-secondary" type="button">
+        <button id="open-editor-btn" class="btn btn-secondary btn-compact admin-only hidden" type="button">
           Редактор
         </button>
-        <button id="keys-menu-btn" class="btn btn-secondary" type="button">
-          Клавиши
-        </button>
-        <button id="sound-toggle" class="btn btn-secondary" type="button" title="Включить/выключить звук">
-          Звук: Вкл
-        </button>
-        <button id="restart-btn" class="btn btn-secondary" type="button">
-          Заново
+        <button id="settings-menu-btn" class="btn btn-secondary btn-icon" type="button" title="Настройки" aria-label="Настройки">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 1v3M12 20v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M1 12h3M20 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"></path>
+          </svg>
         </button>
       </div>
     </header>
 
     <!-- GAME VIEW -->
     <main class="stage-wrapper" id="game-view">
-      <div class="progress-bar-track" aria-hidden="true">
-        <div class="progress-bar-fill" id="progress-bar"></div>
-      </div>
-
       <div class="canvas-container">
         <canvas id="game-canvas" width="480" height="680"></canvas>
 
-        <!-- Start / End Overlay -->
-        <div class="overlay" id="overlay">
+        <!-- End Overlay (Win / Loss) -->
+        <div class="overlay hidden" id="overlay">
           <div class="modal" id="modal-card">
             <h2 id="modal-title">Piano Tiles</h2>
-            <p id="modal-desc">
-              Нажимайте клавиши <strong>F</strong>, <strong>G</strong>, <strong>H</strong>, <strong>J</strong>,
-              когда белая нота оказывается <strong>посередине линии</strong> внизу.
-              Длинные ноты нужно удерживать минимум на 50%.
-            </p>
+            <p id="modal-desc" class="hidden"></p>
             <div class="modal-summary hidden" id="modal-summary">
               <div class="summary-item">
                 <span>Сыграно нот</span>
@@ -70,37 +52,29 @@
                 <strong id="summary-stars">☆☆☆</strong>
               </div>
             </div>
-            <div class="key-hints" id="modal-key-hints">
-              <kbd>F</kbd>
-              <kbd>G</kbd>
-              <kbd>H</kbd>
-              <kbd>J</kbd>
-            </div>
             <div class="modal-actions-stack">
               <button id="start-btn" class="btn btn-primary" type="button">
-                Начать (Space)
+                Сыграть заново
               </button>
               <button id="modal-songs-btn" class="btn btn-secondary btn-full" type="button">
-                Выбрать или создать песню
+                Выбрать песню
               </button>
             </div>
           </div>
         </div>
 
-        <!-- Song Menu Overlay -->
-        <div class="overlay hidden" id="songs-overlay">
+        <!-- Song Menu Overlay (shown on launch in User Mode) -->
+        <div class="overlay" id="songs-overlay">
           <div class="modal modal-wide">
             <div class="modal-header-row">
-              <h2>Меню песен</h2>
-              <button id="close-songs-btn" class="btn btn-secondary btn-compact" type="button">
+              <h2>Песни</h2>
+              <button id="close-songs-btn" class="btn btn-secondary btn-compact hidden" type="button">
                 Закрыть
               </button>
             </div>
-            <p class="modal-subtext" id="songs-menu-subtext">
-              Выберите сохранённую песню или создайте новую в редакторе ритма. При игре клавиши (F, G, H, J) и высота нот назначаются случайно.
-            </p>
+            <p class="modal-subtext hidden" id="songs-menu-subtext"></p>
             <div class="songs-list" id="songs-list"></div>
-            <div class="songs-io-row">
+            <div class="songs-io-row admin-only hidden" id="songs-io-row">
               <input id="import-songs-input" type="file" accept=".json,application/json" class="hidden" />
               <button id="import-songs-btn" class="btn btn-secondary btn-compact" type="button">
                 Импорт (.json)
@@ -109,28 +83,49 @@
                 Экспорт для GitHub (builtin_songs.json)
               </button>
             </div>
-            <button id="new-song-from-menu-btn" class="btn btn-primary" type="button">
+            <button id="new-song-from-menu-btn" class="btn btn-primary admin-only hidden" type="button">
               + Создать новую песню
             </button>
           </div>
         </div>
 
-        <!-- Key Bindings Overlay -->
-        <div class="overlay hidden" id="keys-overlay">
+        <!-- Settings & Admin Overlay -->
+        <div class="overlay hidden" id="settings-overlay">
           <div class="modal modal-wide">
             <div class="modal-header-row">
-              <h2>Настройка клавиш</h2>
-              <button id="close-keys-btn" class="btn btn-secondary btn-compact" type="button">
+              <h2>Настройки</h2>
+              <button id="close-settings-btn" class="btn btn-secondary btn-compact" type="button">
                 Закрыть
               </button>
             </div>
-            <p class="modal-subtext" id="keybind-status">
-              Нажмите на нужную линию, затем нажмите любую клавишу на клавиатуре (Esc — отмена).
-            </p>
-            <div class="keybind-grid" id="keybind-slots"></div>
-            <button id="reset-keys-btn" class="btn btn-secondary btn-full" type="button">
-              Сбросить по умолчанию (F G H J)
-            </button>
+
+            <div class="settings-section">
+              <div class="settings-section-title">Клавиши</div>
+              <p class="modal-subtext" id="keybind-status">
+                Нажмите на нужную линию, затем нажмите любую клавишу (Esc — отмена).
+              </p>
+              <div class="keybind-grid" id="keybind-slots"></div>
+              <button id="reset-keys-btn" class="btn btn-secondary btn-full" type="button">
+                Сбросить по умолчанию (F G H J)
+              </button>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title">Режим админа</div>
+              <div class="admin-login-row" id="admin-login-row">
+                <input id="admin-password-input" type="password" autocomplete="off" placeholder="Пароль админа" />
+                <button id="admin-login-btn" class="btn btn-primary btn-compact" type="button">
+                  Войти
+                </button>
+              </div>
+              <div class="admin-active-row hidden" id="admin-active-row">
+                <span class="admin-active-badge">Режим админа активен</span>
+                <button id="admin-logout-btn" class="btn btn-secondary btn-compact" type="button">
+                  Выйти
+                </button>
+              </div>
+              <p class="modal-subtext hidden" id="admin-status"></p>
+            </div>
           </div>
         </div>
       </div>
@@ -344,8 +339,8 @@
     </section>
   </div>
 
-  <script src="songs.js?v=20261207-2"></script>
-  <script src="editor.js?v=20261207-2"></script>
-  <script src="game.js?v=20261207-2"></script>
+  <script src="songs.js?v=20261207-3"></script>
+  <script src="editor.js?v=20261207-3"></script>
+  <script src="game.js?v=20261207-3"></script>
 </body>
 </html>

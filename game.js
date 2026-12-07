@@ -152,7 +152,6 @@
   const appRootEl = document.getElementById("app-root");
   const gameViewEl = document.getElementById("game-view");
   const editorViewEl = document.getElementById("editor-view");
-  const hudStatsEl = document.getElementById("hud-stats");
   const currentSongBadgeEl = document.getElementById("current-song-badge");
 
   const canvas = document.getElementById("game-canvas");
@@ -189,19 +188,17 @@
     ["Удерживайте", "#d4d4d4"],
     ["Ошибка", "#ef4444"],
   ].forEach(([label, color]) => getJudgmentSprite(label, color));
-  const progressValueEl = document.getElementById("progress-value");
-  const progressBarEl = document.getElementById("progress-bar");
+  const ADMIN_PASSWORD = "leclerc23";
+  let isAdmin = false;
+  let isLoadingBuiltinSongs = true;
 
   const songsMenuBtn = document.getElementById("songs-menu-btn");
   const openEditorBtn = document.getElementById("open-editor-btn");
-  const keysMenuBtn = document.getElementById("keys-menu-btn");
-  const soundToggleBtn = document.getElementById("sound-toggle");
-  const restartBtn = document.getElementById("restart-btn");
+  const settingsMenuBtn = document.getElementById("settings-menu-btn");
 
   const overlayEl = document.getElementById("overlay");
   const modalTitleEl = document.getElementById("modal-title");
   const modalDescEl = document.getElementById("modal-desc");
-  const modalKeyHintsEl = document.getElementById("modal-key-hints");
   const modalSummaryEl = document.getElementById("modal-summary");
   const summaryNotesEl = document.getElementById("summary-notes");
   const summaryLivesEl = document.getElementById("summary-lives");
@@ -213,16 +210,23 @@
   const songsMenuSubtextEl = document.getElementById("songs-menu-subtext");
   const closeSongsBtn = document.getElementById("close-songs-btn");
   const songsListEl = document.getElementById("songs-list");
+  const songsIoRowEl = document.getElementById("songs-io-row");
   const importSongsInput = document.getElementById("import-songs-input");
   const importSongsBtn = document.getElementById("import-songs-btn");
   const exportAllSongsBtn = document.getElementById("export-all-songs-btn");
   const newSongFromMenuBtn = document.getElementById("new-song-from-menu-btn");
 
-  const keysOverlayEl = document.getElementById("keys-overlay");
-  const closeKeysBtn = document.getElementById("close-keys-btn");
+  const settingsOverlayEl = document.getElementById("settings-overlay");
+  const closeSettingsBtn = document.getElementById("close-settings-btn");
   const keybindSlotsEl = document.getElementById("keybind-slots");
   const keybindStatusEl = document.getElementById("keybind-status");
   const resetKeysBtn = document.getElementById("reset-keys-btn");
+  const adminLoginRowEl = document.getElementById("admin-login-row");
+  const adminPasswordInput = document.getElementById("admin-password-input");
+  const adminLoginBtn = document.getElementById("admin-login-btn");
+  const adminActiveRowEl = document.getElementById("admin-active-row");
+  const adminLogoutBtn = document.getElementById("admin-logout-btn");
+  const adminStatusEl = document.getElementById("admin-status");
 
   let listeningLaneIndex = -1;
 
@@ -740,17 +744,22 @@
       if (song && song.notes.length > 0) {
         state.activeSongTitle = song.name;
         state.totalNotes = song.notes.length;
-        currentSongBadgeEl.textContent = `${song.name} · ${song.notes.length} нот`;
+        currentSongBadgeEl.textContent = song.name;
         return;
       }
-      // Fallback to random if deleted or empty
-      state.mode = "random";
       state.activeCustomSongId = null;
     }
 
-    state.activeSongTitle = "Случайная";
-    state.totalNotes = RANDOM_TOTAL_NOTES;
-    currentSongBadgeEl.textContent = `Случайная · ${RANDOM_TOTAL_NOTES} нот`;
+    if (state.mode === "random" && isAdmin) {
+      state.activeSongTitle = "Случайная песня";
+      state.totalNotes = RANDOM_TOTAL_NOTES;
+      currentSongBadgeEl.textContent = "Случайная песня";
+      return;
+    }
+
+    state.activeSongTitle = "Piano Tiles";
+    state.totalNotes = 0;
+    currentSongBadgeEl.textContent = "Piano Tiles";
   }
 
   function resetGameState({ skipAudioPreload = false } = {}) {
@@ -782,8 +791,15 @@
       } else {
         clearGameAudio();
       }
-    } else {
+    } else if (state.mode === "random" && isAdmin) {
       state.notes = generateRandomSong(RANDOM_TOTAL_NOTES);
+      state.bpmBeatTimes = [];
+      state.hasCustomAudio = false;
+      state.audioDurationSec = 0;
+      state.audioEndSongTime = 0;
+      clearGameAudio();
+    } else {
+      state.notes = [];
       state.bpmBeatTimes = [];
       state.hasCustomAudio = false;
       state.audioDurationSec = 0;
@@ -813,15 +829,19 @@
   }
 
   function updateHud() {
-    if (state.phase === "playing") return;
-    progressValueEl.textContent = `${state.hitsCount} / ${state.totalNotes}`;
-    const pct = state.totalNotes > 0 ? Math.round((state.resolvedCount / state.totalNotes) * 100) : 0;
-    progressBarEl.style.width = `${pct}%`;
+    // Progress HUD removed for minimalist UI
   }
 
-  function showOverlay({ title, desc, buttonText, showSummary, isLost = false }) {
+  function showOverlay({ title, isCross = false, desc = "", buttonText, showSummary = false, isLost = false }) {
     modalTitleEl.textContent = title;
-    modalDescEl.innerHTML = desc;
+    modalTitleEl.classList.toggle("modal-title-cross", Boolean(isCross));
+    if (desc) {
+      modalDescEl.innerHTML = desc;
+      modalDescEl.classList.remove("hidden");
+    } else {
+      modalDescEl.innerHTML = "";
+      modalDescEl.classList.add("hidden");
+    }
     startBtn.textContent = layout.isTouch ? buttonText.replace(/\s*\(Space\)/i, "") : buttonText;
     overlayEl.classList.toggle("overlay-lost", Boolean(isLost));
 
@@ -844,7 +864,7 @@
 
   async function startGame() {
     closeSongsMenu();
-    closeKeysMenu();
+    closeSettingsMenu();
     if (document.activeElement && document.activeElement.blur) {
       document.activeElement.blur();
     }
@@ -1002,14 +1022,12 @@
     setPlayingUi(false);
     updateHud();
 
-    const defaultDesc = missedNote
-      ? `Закончились жизни: пропущена нота №${missedNote.id}${layout.isTouch ? "" : ` на линии <strong>${LANE_KEYS[missedNote.lane].label}</strong>`}.`
-      : "Закончились жизни. Нажимайте только тогда, когда нота находится в зоне линии.";
     showOverlay({
-      title: "Уровень проигран",
-      desc: reasonText || defaultDesc,
-      buttonText: "Сыграть заново (Space)",
-      showSummary: true,
+      title: "✕",
+      isCross: true,
+      desc: "",
+      buttonText: "Сыграть заново",
+      showSummary: false,
       isLost: true,
     });
   }
@@ -1026,16 +1044,11 @@
 
     setPlayingUi(false);
     updateHud();
-    const mistakesText =
-      state.mistakes === 0
-        ? "без единой ошибки"
-        : state.mistakes === 1
-          ? "с 1 ошибкой"
-          : `с ${state.mistakes} ошибками`;
     showOverlay({
-      title: `Песня пройдена · ${window.PianoSongs.formatStarsText(state.earnedStars)}`,
-      desc: `Уровень «${escapeHtml(state.activeSongTitle)}» пройден ${mistakesText}.`,
-      buttonText: "Сыграть ещё раз (Space)",
+      title: window.PianoSongs.formatStarsText(state.earnedStars),
+      isCross: false,
+      desc: escapeHtml(state.activeSongTitle),
+      buttonText: "Сыграть ещё раз",
       showSummary: true,
     });
   }
@@ -1501,41 +1514,90 @@
     state.rafId = requestAnimationFrame(gameLoop);
   }
 
+  function applyAdminUi() {
+    songsMenuBtn.classList.toggle("hidden", !isAdmin);
+    openEditorBtn.classList.toggle("hidden", !isAdmin);
+    songsIoRowEl.classList.toggle("hidden", !isAdmin);
+    newSongFromMenuBtn.classList.toggle("hidden", !isAdmin);
+
+    adminLoginRowEl.classList.toggle("hidden", isAdmin);
+    adminActiveRowEl.classList.toggle("hidden", !isAdmin);
+
+    if (!isAdmin) {
+      if (window.PianoEditor.isOpen()) {
+        closeEditorView();
+      }
+      if (state.mode === "random") {
+        state.mode = "custom";
+        state.activeCustomSongId = null;
+        resetGameState();
+      }
+    }
+
+    syncCurrentSongHeader();
+    if (!songsOverlayEl.classList.contains("hidden")) {
+      renderSongsMenu();
+    }
+  }
+
+  function tryAdminLogin() {
+    const entered = (adminPasswordInput.value || "").trim();
+    if (entered === ADMIN_PASSWORD) {
+      isAdmin = true;
+      adminPasswordInput.value = "";
+      adminStatusEl.textContent = "Доступны редактор, импорт/экспорт и случайная песня.";
+      adminStatusEl.classList.remove("hidden");
+      applyAdminUi();
+    } else {
+      adminStatusEl.textContent = "Неверный пароль.";
+      adminStatusEl.classList.remove("hidden");
+    }
+  }
+
   // Song Menu UI
   function renderSongsMenu() {
     const customSongs = window.PianoSongs.loadCustomSongs();
     songsListEl.innerHTML = "";
 
-    // Built-in Random 50-note song row
-    const randomStars = window.PianoSongs.getSongStars("random");
-    const randomRow = document.createElement("div");
-    randomRow.className = `song-row ${state.mode === "random" ? "active" : ""}`;
-    randomRow.innerHTML = `
-      <div class="song-info">
-        <div class="song-title-row">
-          <div class="song-title">Случайная песня</div>
-          <span class="song-stars ${randomStars === 0 ? "empty" : ""}">${window.PianoSongs.formatStarsText(randomStars)}</span>
+    const canClose = state.phase === "won" || state.phase === "lost";
+    closeSongsBtn.classList.toggle("hidden", !canClose);
+
+    // Built-in Random 50-note song row (Admin Mode only for testing)
+    if (isAdmin) {
+      const randomStars = window.PianoSongs.getSongStars("random");
+      const randomRow = document.createElement("div");
+      randomRow.className = `song-row ${state.mode === "random" ? "active" : ""}`;
+      randomRow.innerHTML = `
+        <div class="song-info">
+          <div class="song-title-row">
+            <div class="song-title">Случайная песня (тест)</div>
+            <span class="song-stars ${randomStars === 0 ? "empty" : ""}">${window.PianoSongs.formatStarsText(randomStars)}</span>
+          </div>
+          <div class="song-meta">50 нот · случайные дорожки и ритм</div>
         </div>
-        <div class="song-meta">50 нот · случайные дорожки и ритм</div>
-      </div>
-      <div class="song-row-actions">
-        <button class="btn btn-secondary btn-compact" type="button" data-action="play-random">Играть</button>
-      </div>
-    `;
-    const playRandomBtn = randomRow.querySelector('[data-action="play-random"]');
-    if (playRandomBtn) {
-      playRandomBtn.addEventListener("click", () => {
-        state.mode = "random";
-        state.activeCustomSongId = null;
-        startGame();
-      });
+        <div class="song-row-actions">
+          <button class="btn btn-secondary btn-compact" type="button" data-action="play-random">Играть</button>
+        </div>
+      `;
+      const playRandomBtn = randomRow.querySelector('[data-action="play-random"]');
+      if (playRandomBtn) {
+        playRandomBtn.addEventListener("click", () => {
+          state.mode = "random";
+          state.activeCustomSongId = null;
+          startGame();
+        });
+      }
+      songsListEl.appendChild(randomRow);
     }
-    songsListEl.appendChild(randomRow);
 
     if (customSongs.length === 0) {
       const emptyEl = document.createElement("div");
       emptyEl.className = "songs-empty";
-      emptyEl.textContent = "Сохранённых песен пока нет. Создайте ритм в редакторе.";
+      emptyEl.textContent = isLoadingBuiltinSongs
+        ? "Загрузка песен..."
+        : isAdmin
+          ? "Сохранённых песен пока нет. Создайте песню в редакторе."
+          : "Нет доступных песен.";
       songsListEl.appendChild(emptyEl);
       return;
     }
@@ -1566,9 +1628,13 @@
       const meta = document.createElement("div");
       meta.className = "song-meta";
       const durText = window.PianoSongs.formatDurationSeconds(song.notes, song.audioDurationMs);
-      const laneModeLabel = song.laneMode === "random" ? "случ. дорожки" : "4 клавиши";
-      const audioLabel = song.hasAudio && song.audioFileName ? ` · аудио: ${song.audioFileName}` : "";
-      meta.textContent = `${song.notes.length} нот · ${laneModeLabel} · ${durText}${audioLabel}`;
+      if (isAdmin) {
+        const laneModeLabel = song.laneMode === "random" ? "случ. дорожки" : "4 клавиши";
+        const audioLabel = song.hasAudio && song.audioFileName ? ` · аудио: ${song.audioFileName}` : "";
+        meta.textContent = `${song.notes.length} нот · ${laneModeLabel} · ${durText}${audioLabel}`;
+      } else {
+        meta.textContent = `${song.notes.length} нот · ${durText}`;
+      }
 
       info.appendChild(titleRow);
       info.appendChild(meta);
@@ -1583,49 +1649,50 @@
       playBtn.addEventListener("click", () => {
         selectCustomSongAndPlay(song.id);
       });
-
-      const editBtn = document.createElement("button");
-      editBtn.className = "btn btn-secondary btn-compact";
-      editBtn.type = "button";
-      editBtn.textContent = "Изм.";
-      editBtn.addEventListener("click", () => {
-        openEditorForSong(song);
-      });
-
-      const exportBtn = document.createElement("button");
-      exportBtn.className = "btn btn-secondary btn-compact";
-      exportBtn.type = "button";
-      exportBtn.textContent = "Эксп.";
-      exportBtn.title = "Экспортировать песню в .json";
-      exportBtn.addEventListener("click", async () => {
-        exportBtn.disabled = true;
-        try {
-          const payload = await window.PianoSongs.exportSongsToPayload([song.id]);
-          const safeName = song.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40) || "song";
-          downloadJsonFile(payload, `${safeName}.json`);
-        } finally {
-          exportBtn.disabled = false;
-        }
-      });
-
-      const delBtn = document.createElement("button");
-      delBtn.className = "btn btn-secondary btn-compact";
-      delBtn.type = "button";
-      delBtn.textContent = "Удалить";
-      delBtn.addEventListener("click", () => {
-        window.PianoSongs.deleteCustomSong(song.id);
-        if (state.mode === "custom" && state.activeCustomSongId === song.id) {
-          state.mode = "random";
-          state.activeCustomSongId = null;
-          resetGameState();
-        }
-        renderSongsMenu();
-      });
-
       actions.appendChild(playBtn);
-      actions.appendChild(editBtn);
-      actions.appendChild(exportBtn);
-      actions.appendChild(delBtn);
+
+      if (isAdmin) {
+        const editBtn = document.createElement("button");
+        editBtn.className = "btn btn-secondary btn-compact";
+        editBtn.type = "button";
+        editBtn.textContent = "Изм.";
+        editBtn.addEventListener("click", () => {
+          openEditorForSong(song);
+        });
+
+        const exportBtn = document.createElement("button");
+        exportBtn.className = "btn btn-secondary btn-compact";
+        exportBtn.type = "button";
+        exportBtn.textContent = "Эксп.";
+        exportBtn.title = "Экспортировать песню в .json";
+        exportBtn.addEventListener("click", async () => {
+          exportBtn.disabled = true;
+          try {
+            const payload = await window.PianoSongs.exportSongsToPayload([song.id]);
+            const safeName = song.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40) || "song";
+            downloadJsonFile(payload, `${safeName}.json`);
+          } finally {
+            exportBtn.disabled = false;
+          }
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "btn btn-secondary btn-compact";
+        delBtn.type = "button";
+        delBtn.textContent = "Удалить";
+        delBtn.addEventListener("click", () => {
+          window.PianoSongs.deleteCustomSong(song.id);
+          if (state.mode === "custom" && state.activeCustomSongId === song.id) {
+            state.activeCustomSongId = null;
+            resetGameState();
+          }
+          renderSongsMenu();
+        });
+
+        actions.appendChild(editBtn);
+        actions.appendChild(exportBtn);
+        actions.appendChild(delBtn);
+      }
 
       row.appendChild(info);
       row.appendChild(actions);
@@ -1639,35 +1706,8 @@
     startGame();
   }
 
-  function formatKeysStrongHtml() {
-    return LANE_KEYS.map((k) => `<strong>${escapeHtml(k.label)}</strong>`).join(", ");
-  }
-
-  function formatKeysPlain() {
-    return LANE_KEYS.map((k) => k.label).join(", ");
-  }
-
   function syncKeybindDisplays() {
-    if (modalKeyHintsEl) {
-      modalKeyHintsEl.innerHTML = LANE_KEYS.map((k) => `<kbd>${escapeHtml(k.label)}</kbd>`).join("");
-    }
-    if (songsMenuSubtextEl) {
-      songsMenuSubtextEl.textContent = `Выберите сохранённую песню или создайте новую в редакторе (записанные 4 клавиши ${formatKeysPlain()} или случайные дорожки).`;
-    }
-    if (state.phase === "idle" && !overlayEl.classList.contains("hidden")) {
-      if (layout.isTouch) {
-        modalDescEl.innerHTML =
-          state.mode === "custom"
-            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте на дорожку, когда белая нота оказывается посередине линии внизу. У вас 3 жизни.`
-            : "Нажимайте на дорожку, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты удерживайте минимум на 50%. У вас 3 жизни.";
-      } else {
-        modalDescEl.innerHTML =
-          state.mode === "custom"
-            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу. У вас 3 жизни.`
-            : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты удерживайте минимум на 50%. У вас 3 жизни.`;
-      }
-      startBtn.textContent = layout.isTouch ? "Начать" : "Начать (Space)";
-    }
+    // Key hints are configured in Settings and shown on the canvas footer on desktop
   }
 
   function renderKeybindSlots() {
@@ -1690,57 +1730,56 @@
     }
   }
 
-  function openKeysMenu() {
+  function openSettingsMenu() {
     if (window.PianoEditor.isOpen()) {
       closeEditorView();
     }
-    closeSongsMenu();
     stopAllHeldVoices();
     stopGameAudio();
     if (state.phase === "playing") {
       state.phase = "idle";
+      setPlayingUi(false);
       resetGameState();
-      showOverlay({
-        title: state.activeSongTitle,
-        desc:
-          state.mode === "custom"
-            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
-            : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`,
-        buttonText: "Начать (Space)",
-        showSummary: false,
-      });
     }
+    closeSongsMenu();
     listeningLaneIndex = -1;
-    keybindStatusEl.textContent = "Нажмите на нужную линию, затем нажмите любую клавишу на клавиатуре (Esc — отмена).";
+    keybindStatusEl.textContent = "Нажмите на нужную линию, затем нажмите любую клавишу (Esc — отмена).";
+    adminStatusEl.textContent = "";
+    adminStatusEl.classList.add("hidden");
+    adminPasswordInput.value = "";
     renderKeybindSlots();
-    keysOverlayEl.classList.remove("hidden");
+    applyAdminUi();
+    settingsOverlayEl.classList.remove("hidden");
   }
 
-  function closeKeysMenu() {
+  function closeSettingsMenu() {
     listeningLaneIndex = -1;
-    keysOverlayEl.classList.add("hidden");
+    settingsOverlayEl.classList.add("hidden");
+    if (
+      state.phase === "idle" &&
+      overlayEl.classList.contains("hidden") &&
+      songsOverlayEl.classList.contains("hidden") &&
+      !window.PianoEditor.isOpen()
+    ) {
+      openSongsMenu();
+    }
   }
 
   function openSongsMenu() {
     if (window.PianoEditor.isOpen()) {
       closeEditorView();
     }
-    closeKeysMenu();
+    listeningLaneIndex = -1;
+    settingsOverlayEl.classList.add("hidden");
     stopAllHeldVoices();
     stopGameAudio();
     if (state.phase === "playing") {
       state.phase = "idle";
+      setPlayingUi(false);
       resetGameState();
-      showOverlay({
-        title: state.activeSongTitle,
-        desc:
-          state.mode === "custom"
-            ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу.`
-            : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. Длинные ноты нужно удерживать минимум на 50%.`,
-        buttonText: "Начать (Space)",
-        showSummary: false,
-      });
     }
+    songsMenuSubtextEl.textContent = "";
+    songsMenuSubtextEl.classList.add("hidden");
     renderSongsMenu();
     songsOverlayEl.classList.remove("hidden");
   }
@@ -1749,10 +1788,13 @@
     songsOverlayEl.classList.add("hidden");
   }
 
-  // View switching: Game <-> Rhythm Editor
+  // View switching: Game <-> Rhythm Editor (Admin Mode only)
   function openEditorForSong(song) {
+    if (!isAdmin) return;
     closeSongsMenu();
-    closeKeysMenu();
+    listeningLaneIndex = -1;
+    settingsOverlayEl.classList.add("hidden");
+    hideOverlay();
     stopAllHeldVoices();
     clearGameAudio();
     state.phase = "idle";
@@ -1763,8 +1805,6 @@
 
     appRootEl.classList.add("editor-open");
     gameViewEl.classList.add("hidden");
-    hudStatsEl.classList.add("hidden");
-    restartBtn.classList.add("hidden");
     editorViewEl.classList.remove("hidden");
 
     window.PianoEditor.open(song, {
@@ -1778,37 +1818,27 @@
       onSaveAndPlay: (savedSong) => {
         state.mode = "custom";
         state.activeCustomSongId = savedSong.id;
-        closeEditorView();
+        closeEditorView(false);
         startGame();
       },
       onBack: () => {
-        closeEditorView();
+        closeEditorView(true);
       },
     });
   }
 
-  function closeEditorView() {
+  function closeEditorView(showSongs = true) {
     window.PianoEditor.close();
     editorViewEl.classList.add("hidden");
     gameViewEl.classList.remove("hidden");
-    hudStatsEl.classList.remove("hidden");
-    restartBtn.classList.remove("hidden");
     appRootEl.classList.remove("editor-open");
 
     setPlayingUi(false);
     resetGameState();
-    showOverlay({
-      title: state.activeSongTitle,
-      desc: layout.isTouch
-        ? state.mode === "custom"
-          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте на дорожку, когда нота оказывается посередине линии внизу. У вас 3 жизни.`
-          : "Нажимайте на дорожку, когда белая нота оказывается <strong>посередине линии</strong> внизу. У вас 3 жизни."
-        : state.mode === "custom"
-          ? `Песня содержит <strong>${state.totalNotes} нот</strong>. Нажимайте клавиши ${formatKeysStrongHtml()}, когда нота оказывается посередине линии внизу. У вас 3 жизни.`
-          : `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. У вас 3 жизни.`,
-      buttonText: "Начать (Space)",
-      showSummary: false,
-    });
+    if (showSongs) {
+      hideOverlay();
+      openSongsMenu();
+    }
     if (!state.rafId) {
       state.lastFrameMs = 0;
       state.rafId = requestAnimationFrame(gameLoop);
@@ -1834,24 +1864,33 @@
   window.addEventListener("keydown", (event) => {
     if (window.PianoEditor.isOpen()) return;
 
-    if (!keysOverlayEl.classList.contains("hidden")) {
-      event.preventDefault();
+    if (!settingsOverlayEl.classList.contains("hidden")) {
+      const inPasswordInput = document.activeElement === adminPasswordInput;
       if (event.code === "Escape") {
+        event.preventDefault();
         if (listeningLaneIndex !== -1) {
           listeningLaneIndex = -1;
           keybindStatusEl.textContent = "Назначение отменено. Выберите линию или закройте окно.";
           renderKeybindSlots();
         } else {
-          closeKeysMenu();
+          closeSettingsMenu();
+        }
+        return;
+      }
+
+      if (inPasswordInput) {
+        if (event.code === "Enter") {
+          event.preventDefault();
+          tryAdminLogin();
         }
         return;
       }
 
       if (listeningLaneIndex !== -1 && event.code) {
+        event.preventDefault();
         const newCode = event.code;
         const existingIdx = LANE_KEYS.findIndex((k) => k.code === newCode);
         if (existingIdx !== -1 && existingIdx !== listeningLaneIndex) {
-          // Swap keys if already assigned to another lane
           const prev = LANE_KEYS[listeningLaneIndex];
           LANE_KEYS[listeningLaneIndex] = LANE_KEYS[existingIdx];
           LANE_KEYS[existingIdx] = prev;
@@ -1873,7 +1912,7 @@
     }
 
     if (!songsOverlayEl.classList.contains("hidden")) {
-      if (event.code === "Escape") {
+      if (event.code === "Escape" && !closeSongsBtn.classList.contains("hidden")) {
         closeSongsMenu();
       }
       return;
@@ -1881,29 +1920,20 @@
 
     if (event.code === "Escape" && state.phase === "playing") {
       event.preventDefault();
-      stopAllHeldVoices();
-      stopGameAudio();
-      state.phase = "idle";
-      setPlayingUi(false);
-      resetGameState();
-      showOverlay({
-        title: state.activeSongTitle,
-        desc: `Нажимайте клавиши ${formatKeysStrongHtml()}, когда белая нота оказывается <strong>посередине линии</strong> внизу. У вас 3 жизни.`,
-        buttonText: "Начать (Space)",
-        showSummary: false,
-      });
+      hideOverlay();
+      openSongsMenu();
       return;
     }
 
     if (event.code === "Space" || event.code === "Enter") {
-      if (state.phase !== "playing") {
+      if ((state.phase === "won" || state.phase === "lost") && !overlayEl.classList.contains("hidden")) {
         event.preventDefault();
         startGame();
         return;
       }
     }
 
-    if (event.code === "KeyR" && state.phase !== "playing") {
+    if (event.code === "KeyR" && (state.phase === "won" || state.phase === "lost")) {
       startGame();
       return;
     }
@@ -1973,10 +2003,6 @@
     startGame();
   });
 
-  restartBtn.addEventListener("click", () => {
-    startGame();
-  });
-
   songsMenuBtn.addEventListener("click", () => {
     openSongsMenu();
   });
@@ -1989,12 +2015,23 @@
     closeSongsMenu();
   });
 
-  keysMenuBtn.addEventListener("click", () => {
-    openKeysMenu();
+  settingsMenuBtn.addEventListener("click", () => {
+    openSettingsMenu();
   });
 
-  closeKeysBtn.addEventListener("click", () => {
-    closeKeysMenu();
+  closeSettingsBtn.addEventListener("click", () => {
+    closeSettingsMenu();
+  });
+
+  adminLoginBtn.addEventListener("click", () => {
+    tryAdminLogin();
+  });
+
+  adminLogoutBtn.addEventListener("click", () => {
+    isAdmin = false;
+    adminStatusEl.textContent = "Вы вышли из режима админа.";
+    adminStatusEl.classList.remove("hidden");
+    applyAdminUi();
   });
 
   resetKeysBtn.addEventListener("click", () => {
@@ -2038,8 +2075,10 @@
         count > 0
           ? `Импортировано песен: ${count}.`
           : "В выбранном файле не найдено песен.";
+      songsMenuSubtextEl.classList.remove("hidden");
     } catch {
       songsMenuSubtextEl.textContent = "Ошибка чтения файла .json.";
+      songsMenuSubtextEl.classList.remove("hidden");
     }
   });
 
@@ -2047,6 +2086,7 @@
     const customSongs = window.PianoSongs.loadCustomSongs();
     if (customSongs.length === 0) {
       songsMenuSubtextEl.textContent = "Нет сохранённых песен для экспорта.";
+      songsMenuSubtextEl.classList.remove("hidden");
       return;
     }
     exportAllSongsBtn.disabled = true;
@@ -2055,8 +2095,10 @@
       downloadJsonFile(payload, "builtin_songs.json");
       songsMenuSubtextEl.textContent =
         "Скачан файл builtin_songs.json — загрузите его в корень репозитория GitHub рядом с index.html.";
+      songsMenuSubtextEl.classList.remove("hidden");
     } catch {
       songsMenuSubtextEl.textContent = "Не удалось экспортировать песни.";
+      songsMenuSubtextEl.classList.remove("hidden");
     } finally {
       exportAllSongsBtn.disabled = false;
     }
@@ -2067,28 +2109,12 @@
   });
 
   openEditorBtn.addEventListener("click", () => {
+    if (!isAdmin) return;
     if (state.mode === "custom" && state.activeCustomSongId) {
       const current = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
       openEditorForSong(current);
     } else {
       openEditorForSong(null);
-    }
-  });
-
-  soundToggleBtn.addEventListener("click", () => {
-    soundEnabled = !soundEnabled;
-    soundToggleBtn.textContent = soundEnabled ? "Звук: Вкл" : "Звук: Выкл";
-    gameAudio.muted = !soundEnabled;
-    if (state.musicGain && audioCtx) {
-      state.musicGain.gain.setValueAtTime(soundEnabled ? 1 : 0, audioCtx.currentTime);
-    }
-    if (window.PianoEditor && window.PianoEditor.setSoundEnabled) {
-      window.PianoEditor.setSoundEnabled(soundEnabled);
-    }
-    if (!soundEnabled) {
-      stopAllHeldVoices();
-    } else {
-      ensureAudioContext();
     }
   });
 
@@ -2099,19 +2125,24 @@
     }
   });
 
-  // Initial render
+  // Initial render: always start in User Mode showing the Song Menu directly
+  state.mode = "custom";
+  state.activeCustomSongId = null;
   updateCanvasLayout();
-  syncKeybindDisplays();
+  applyAdminUi();
   resetGameState();
+  hideOverlay();
+  openSongsMenu();
   state.rafId = requestAnimationFrame(gameLoop);
 
   // Auto-load songs bundled in builtin_songs.json (e.g. on GitHub Pages)
-  window.PianoSongs.loadBuiltinSongsFromServer().then((count) => {
-    if (count > 0) {
+  window.PianoSongs.loadBuiltinSongsFromServer()
+    .catch(() => 0)
+    .finally(() => {
+      isLoadingBuiltinSongs = false;
       syncCurrentSongHeader();
       if (!songsOverlayEl.classList.contains("hidden")) {
         renderSongsMenu();
       }
-    }
-  });
+    });
 })();
