@@ -215,7 +215,7 @@
     const normalized = {
       id: song.id || `song_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       name: (song.name || "").trim() || "Новая песня",
-      updatedAt: Date.now(),
+      updatedAt: Number(song.updatedAt) > 0 ? Math.round(Number(song.updatedAt)) : Date.now(),
       notes,
       laneMode:
         song.laneMode !== undefined
@@ -337,7 +337,7 @@
     };
   }
 
-  async function importSongsFromPayload(payload, { skipExisting = false } = {}) {
+  async function importSongsFromPayload(payload, { skipExisting = false, onlyIfNewer = false } = {}) {
     if (!payload || typeof payload !== "object") return 0;
     const rawList = Array.isArray(payload.songs)
       ? payload.songs
@@ -347,12 +347,20 @@
           ? [payload]
           : [];
 
-    const existingIds = new Set(loadCustomSongs().map((s) => s.id));
+    const existingById = new Map(loadCustomSongs().map((s) => [s.id, s]));
     let importedCount = 0;
 
     for (const item of rawList) {
       if (!item || !Array.isArray(item.notes)) continue;
-      if (skipExisting && item.id && existingIds.has(item.id)) continue;
+      const existing = item.id ? existingById.get(item.id) : null;
+      if (existing) {
+        if (skipExisting) continue;
+        if (onlyIfNewer) {
+          const incomingUpdated = Number(item.updatedAt) || 0;
+          const localUpdated = Number(existing.updatedAt) || 0;
+          if (incomingUpdated <= localUpdated) continue;
+        }
+      }
 
       let audioBlob = null;
       if (typeof item.audioDataUrl === "string" && item.audioDataUrl.startsWith("data:")) {
@@ -367,6 +375,7 @@
       const saved = upsertCustomSong({
         id: item.id || undefined,
         name: item.name || "Импортированная песня",
+        updatedAt: Number(item.updatedAt) || Date.now(),
         notes: item.notes,
         laneMode: item.laneMode,
         bpmBeats: item.bpmBeats || [],
@@ -378,7 +387,7 @@
       if (audioBlob) {
         await saveSongAudio(saved.id, audioBlob, saved.audioFileName, saved.audioDurationMs);
       }
-      existingIds.add(saved.id);
+      existingById.set(saved.id, saved);
       importedCount += 1;
     }
 
@@ -390,7 +399,7 @@
       const response = await fetch("builtin_songs.json", { cache: "no-cache" });
       if (!response.ok) return 0;
       const payload = await response.json();
-      return await importSongsFromPayload(payload, { skipExisting: true });
+      return await importSongsFromPayload(payload, { onlyIfNewer: true });
     } catch {
       return 0;
     }
