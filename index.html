@@ -3,8 +3,39 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
   <title>Piano Tiles — Прототип</title>
-  <link rel="stylesheet" href="style.css?v=20261207-10" />
+  <link rel="stylesheet" href="style.css?v=20261207-11" />
+  <script>
+    (function () {
+      var APP_VERSION = "20261207-11";
+      function checkAppUpdate() {
+        if (document.body && document.body.classList.contains("is-playing")) return;
+        fetch("version.json?t=" + Date.now(), { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (!data || !data.v || data.v === APP_VERSION) return;
+            try {
+              if (sessionStorage.getItem("pt_reloaded_v") === data.v) return;
+              sessionStorage.setItem("pt_reloaded_v", data.v);
+            } catch (e) {}
+            var url = new URL(window.location.href);
+            url.searchParams.set("_v", data.v);
+            window.location.replace(url.toString());
+          })
+          .catch(function () {});
+      }
+      checkAppUpdate();
+      window.addEventListener("pageshow", function (e) {
+        if (e.persisted) checkAppUpdate();
+      });
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible") checkAppUpdate();
+      });
+    })();
+  </script>
 </head>
 <body>
   <div class="app" id="app-root">
@@ -247,8 +278,8 @@
     </section>
   </div>
 
-  <script src="songs.js?v=20261207-10"></script>
-  <script src="editor.js?v=20261207-10"></script>
-  <script src="game.js?v=20261207-10"></script>
+  <script src="songs.js?v=20261207-11"></script>
+  <script src="editor.js?v=20261207-11"></script>
+  <script src="game.js?v=20261207-11"></script>
 </body>
 </html>
