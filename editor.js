@@ -67,10 +67,12 @@
     bpmBeats: [], // Array of { uid, timeMs } — first beat of each measure, zero length
     nextUid: 1,
     selectedNoteUids: new Set(),
-    selectedBeatUid: null,
+    selectedBeatUids: new Set(),
     lastSelectedKind: "note", // "note" | "beat"
     undoStack: [],
     clipboardNotes: [],
+    clipboardBeats: [],
+    clipboardKind: "note", // "note" | "beat"
 
     // Audio file state
     audioElement: new Audio(),
@@ -384,8 +386,11 @@
     }
   }
 
-  function getSelectedBeat() {
-    return editorState.bpmBeats.find((b) => b.uid === editorState.selectedBeatUid) || null;
+  function setSingleSelectedBeat(uid) {
+    editorState.selectedBeatUids.clear();
+    if (uid !== null && uid !== undefined) {
+      editorState.selectedBeatUids.add(uid);
+    }
   }
 
   function captureSnapshot() {
@@ -401,7 +406,7 @@
         timeMs: b.timeMs,
       })),
       selectedNoteUids: [...editorState.selectedNoteUids],
-      selectedBeatUid: editorState.selectedBeatUid,
+      selectedBeatUids: [...editorState.selectedBeatUids],
     };
   }
 
@@ -437,7 +442,7 @@
       timeMs: b.timeMs,
     }));
     editorState.selectedNoteUids = new Set(snap.selectedNoteUids || []);
-    editorState.selectedBeatUid = snap.selectedBeatUid || null;
+    editorState.selectedBeatUids = new Set(snap.selectedBeatUids || []);
 
     updateUndoButton();
     syncInspector();
@@ -576,9 +581,7 @@
     editorState.bpmBeats = editorState.bpmBeats.filter((b) => {
       if (editorState.bpmSessionBeatUids.has(b.uid)) return true;
       if (b.timeMs >= startBound && b.timeMs <= headMs) {
-        if (b.uid === editorState.selectedBeatUid) {
-          editorState.selectedBeatUid = null;
-        }
+        editorState.selectedBeatUids.delete(b.uid);
         changed = true;
         return false;
       }
@@ -781,7 +784,7 @@
     editorState.bpmBeatFlashes.set(beat.uid, 1);
     editorState.bpmBeats.push(beat);
     sortBpmBeats();
-    editorState.selectedBeatUid = beat.uid;
+    setSingleSelectedBeat(beat.uid);
     editorState.lastSelectedKind = "beat";
 
     playMetronomeClick(true);
@@ -1085,7 +1088,7 @@
       const bx = msToX(beat.timeMs);
       if (bx < LANE_LABEL_WIDTH - 20 || bx > CANVAS_WIDTH + 20) continue;
 
-      const isSelected = beat.uid === editorState.selectedBeatUid;
+      const isSelected = editorState.selectedBeatUids.has(beat.uid);
       const flash = editorState.bpmBeatFlashes.get(beat.uid) || 0;
       const lineX = Math.round(bx) + 0.5;
 
@@ -1148,7 +1151,7 @@
       }
     }
 
-    // 5b. 2D Marquee box selection overlay
+    // 5b. 2D Marquee box selection overlay (notes or ruler BPM beats)
     if (editorState.drag && editorState.drag.type === "marquee" && editorState.drag.moved) {
       const mx1 = Math.max(LANE_LABEL_WIDTH, Math.min(editorState.drag.startX, editorState.drag.currentX));
       const mx2 = Math.min(CANVAS_WIDTH, Math.max(editorState.drag.startX, editorState.drag.currentX));
@@ -1161,6 +1164,17 @@
       ctx.setLineDash([4, 3]);
       ctx.lineWidth = 1;
       ctx.strokeRect(mx1 + 0.5, my1 + 0.5, Math.max(1, mx2 - mx1 - 1), Math.max(1, my2 - my1 - 1));
+      ctx.restore();
+    } else if (editorState.drag && editorState.drag.type === "marquee-beats" && editorState.drag.moved) {
+      const mx1 = Math.max(LANE_LABEL_WIDTH, Math.min(editorState.drag.startX, editorState.drag.currentX));
+      const mx2 = Math.min(CANVAS_WIDTH, Math.max(editorState.drag.startX, editorState.drag.currentX));
+      ctx.fillStyle = "rgba(255, 255, 255, 0.2)";
+      ctx.fillRect(mx1, 1, mx2 - mx1, RULER_HEIGHT - 2);
+      ctx.save();
+      ctx.strokeStyle = "#ffffff";
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx1 + 0.5, 1.5, Math.max(1, mx2 - mx1 - 1), RULER_HEIGHT - 3);
       ctx.restore();
     }
 
@@ -1404,8 +1418,9 @@
     }
 
     const ordered = [...editorState.bpmBeats].sort((a, b) => {
-      if (a.uid === editorState.selectedBeatUid) return 1;
-      if (b.uid === editorState.selectedBeatUid) return -1;
+      const aSel = editorState.selectedBeatUids.has(a.uid) ? 1 : 0;
+      const bSel = editorState.selectedBeatUids.has(b.uid) ? 1 : 0;
+      if (aSel !== bSel) return aSel - bSel;
       return a.timeMs - b.timeMs;
     });
 
@@ -1464,6 +1479,58 @@
     return null;
   }
 
+  function beginBeatPointerDown(beat, event) {
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    if (additive) {
+      if (editorState.selectedBeatUids.has(beat.uid)) {
+        editorState.selectedBeatUids.delete(beat.uid);
+      } else {
+        editorState.selectedBeatUids.add(beat.uid);
+      }
+      editorState.lastSelectedKind = "beat";
+      syncInspector();
+      return;
+    }
+
+    const isAlreadyInMultiSelection =
+      editorState.selectedBeatUids.has(beat.uid) && editorState.selectedBeatUids.size > 1;
+
+    editorState.lastSelectedKind = "beat";
+    editorCanvas.setPointerCapture(event.pointerId);
+
+    if (isAlreadyInMultiSelection) {
+      const origItems = [];
+      let minOrigTimeMs = Infinity;
+      for (const b of editorState.bpmBeats) {
+        if (editorState.selectedBeatUids.has(b.uid)) {
+          origItems.push({ uid: b.uid, origTimeMs: b.timeMs });
+          minOrigTimeMs = Math.min(minOrigTimeMs, b.timeMs);
+        }
+      }
+      editorState.drag = {
+        type: "move-beat-group",
+        origItems,
+        minOrigTimeMs,
+        startClientX: event.clientX,
+        preSnapshot: captureSnapshot(),
+        changed: false,
+      };
+      syncInspector();
+      return;
+    }
+
+    setSingleSelectedBeat(beat.uid);
+    syncInspector();
+    editorState.drag = {
+      type: "move-beat",
+      uid: beat.uid,
+      startClientX: event.clientX,
+      origTimeMs: beat.timeMs,
+      preSnapshot: captureSnapshot(),
+      changed: false,
+    };
+  }
+
   // Timeline mouse interactions
   editorCanvas.addEventListener("pointerdown", (event) => {
     if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
@@ -1473,18 +1540,7 @@
     // 1. Check BPM beat handle in ruler or below track first
     const rulerBeat = hitTestBeat(x, y, false);
     if (rulerBeat) {
-      editorState.selectedBeatUid = rulerBeat.uid;
-      editorState.lastSelectedKind = "beat";
-      syncInspector();
-      editorCanvas.setPointerCapture(event.pointerId);
-      editorState.drag = {
-        type: "move-beat",
-        uid: rulerBeat.uid,
-        startClientX: event.clientX,
-        origTimeMs: rulerBeat.timeMs,
-        preSnapshot: captureSnapshot(),
-        changed: false,
-      };
+      beginBeatPointerDown(rulerBeat, event);
       return;
     }
 
@@ -1562,17 +1618,22 @@
     // 3. Fallback: check BPM vertical line inside track if empty space clicked
     const trackBeat = hitTestBeat(x, y, true);
     if (trackBeat) {
-      editorState.selectedBeatUid = trackBeat.uid;
+      beginBeatPointerDown(trackBeat, event);
+      return;
+    }
+
+    // 3b. Empty ruler area -> start horizontal BPM beat marquee selection (or click to set cursor)
+    if (y <= RULER_HEIGHT + 4) {
+      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
       editorState.lastSelectedKind = "beat";
-      syncInspector();
       editorCanvas.setPointerCapture(event.pointerId);
       editorState.drag = {
-        type: "move-beat",
-        uid: trackBeat.uid,
-        startClientX: event.clientX,
-        origTimeMs: trackBeat.timeMs,
-        preSnapshot: captureSnapshot(),
-        changed: false,
+        type: "marquee-beats",
+        startX: x,
+        currentX: x,
+        additive,
+        baseSelected: additive ? new Set(editorState.selectedBeatUids) : new Set(),
+        moved: false,
       };
       return;
     }
@@ -1580,6 +1641,7 @@
     // 4. Empty track area -> start marquee selection (falls back to setting cursor on simple click)
     if (y >= TRACK_TOP && y <= TRACK_BOTTOM) {
       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+      editorState.lastSelectedKind = "note";
       editorCanvas.setPointerCapture(event.pointerId);
       editorState.drag = {
         type: "marquee",
@@ -1595,7 +1657,7 @@
     }
 
     editorState.selectedNoteUids.clear();
-    editorState.selectedBeatUid = null;
+    editorState.selectedBeatUids.clear();
     setCursorMs(xToMs(x));
     syncInspector();
   });
@@ -1634,6 +1696,27 @@
         return;
       }
 
+      if (editorState.drag.type === "marquee-beats") {
+        const { x } = getCanvasLocalCoords(event);
+        editorState.drag.currentX = x;
+        if (Math.abs(x - editorState.drag.startX) > 4) {
+          editorState.drag.moved = true;
+          const minX = Math.min(editorState.drag.startX, x);
+          const maxX = Math.max(editorState.drag.startX, x);
+          const nextSel = new Set(editorState.drag.baseSelected);
+          for (const beat of editorState.bpmBeats) {
+            const bx = msToX(beat.timeMs);
+            if (bx >= minX && bx <= maxX) {
+              nextSel.add(beat.uid);
+            }
+          }
+          editorState.selectedBeatUids = nextSel;
+          editorState.lastSelectedKind = "beat";
+          syncInspector();
+        }
+        return;
+      }
+
       const dxCanvas = (event.clientX - editorState.drag.startClientX) * scaleX;
       const dMs = (dxCanvas / editorState.pxPerSec) * 1000;
       const { y: localY } = getCanvasLocalCoords(event);
@@ -1645,6 +1728,29 @@
         if (nextMs !== beat.timeMs) {
           beat.timeMs = nextMs;
           editorState.drag.changed = true;
+          syncInspector();
+          updateBpmStatus();
+          updateScrollBounds();
+        }
+        return;
+      }
+
+      if (editorState.drag.type === "move-beat-group") {
+        let deltaMs = Math.round(dMs);
+        if (editorState.drag.minOrigTimeMs + deltaMs < 0) {
+          deltaMs = -editorState.drag.minOrigTimeMs;
+        }
+        const byUid = new Map(editorState.bpmBeats.map((b) => [b.uid, b]));
+        for (const item of editorState.drag.origItems) {
+          const b = byUid.get(item.uid);
+          if (!b) continue;
+          const nextMs = Math.max(0, Math.round(item.origTimeMs + deltaMs));
+          if (nextMs !== b.timeMs) {
+            b.timeMs = nextMs;
+            editorState.drag.changed = true;
+          }
+        }
+        if (editorState.drag.changed) {
           syncInspector();
           updateBpmStatus();
           updateScrollBounds();
@@ -1745,8 +1851,20 @@
         if (!drag.moved) {
           if (!drag.additive) {
             editorState.selectedNoteUids.clear();
-            editorState.selectedBeatUid = null;
+            editorState.selectedBeatUids.clear();
           }
+          setCursorMs(xToMs(drag.startX));
+        }
+        syncInspector();
+        return;
+      }
+
+      if (drag.type === "marquee-beats") {
+        if (!drag.moved) {
+          if (!drag.additive) {
+            editorState.selectedBeatUids.clear();
+          }
+          editorState.lastSelectedKind = "beat";
           setCursorMs(xToMs(drag.startX));
         }
         syncInspector();
@@ -1770,7 +1888,7 @@
         pushUndoSnapshot(drag.preSnapshot);
       }
 
-      if (drag.type === "move-beat") {
+      if (drag.type === "move-beat" || drag.type === "move-beat-group") {
         sortBpmBeats();
         updateBpmStatus();
       } else {
@@ -1834,7 +1952,7 @@
       };
       editorState.bpmBeats.push(beat);
       sortBpmBeats();
-      editorState.selectedBeatUid = beat.uid;
+      setSingleSelectedBeat(beat.uid);
       editorState.lastSelectedKind = "beat";
       syncInspector();
       updateBpmStatus();
@@ -1910,11 +2028,11 @@
     updateRecordStatus();
   }
 
-  function deleteSelectedBeat() {
-    if (!editorState.selectedBeatUid) return;
+  function deleteSelectedBeats() {
+    if (editorState.selectedBeatUids.size === 0) return;
     pushUndoSnapshot();
-    editorState.bpmBeats = editorState.bpmBeats.filter((b) => b.uid !== editorState.selectedBeatUid);
-    editorState.selectedBeatUid = null;
+    editorState.bpmBeats = editorState.bpmBeats.filter((b) => !editorState.selectedBeatUids.has(b.uid));
+    editorState.selectedBeatUids.clear();
     syncInspector();
     updateBpmStatus();
     updateScrollBounds();
@@ -1939,7 +2057,7 @@
     if (editorState.bpmBeats.length === 0) return;
     pushUndoSnapshot();
     editorState.bpmBeats = [];
-    editorState.selectedBeatUid = null;
+    editorState.selectedBeatUids.clear();
     syncInspector();
     updateBpmStatus();
     updateScrollBounds();
@@ -2211,8 +2329,17 @@
     if ((event.ctrlKey || event.metaKey) && event.code === "KeyA" && !inInput) {
       if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
         event.preventDefault();
-        editorState.selectedNoteUids = new Set(editorState.notes.map((n) => n.uid));
-        editorState.lastSelectedKind = "note";
+        if (
+          editorState.lastSelectedKind === "beat" ||
+          (editorState.notes.length === 0 && editorState.bpmBeats.length > 0)
+        ) {
+          editorState.selectedBeatUids = new Set(editorState.bpmBeats.map((b) => b.uid));
+          editorState.lastSelectedKind = "beat";
+          bpmRecordStatusEl.textContent = `Выделено BPM: ${editorState.selectedBeatUids.size}`;
+        } else {
+          editorState.selectedNoteUids = new Set(editorState.notes.map((n) => n.uid));
+          editorState.lastSelectedKind = "note";
+        }
         syncInspector();
       }
       return;
@@ -2220,7 +2347,18 @@
 
     if ((event.ctrlKey || event.metaKey) && event.code === "KeyC" && !inInput) {
       if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
-        if (editorState.selectedNoteUids.size > 0) {
+        if (editorState.lastSelectedKind === "beat" && editorState.selectedBeatUids.size > 0) {
+          event.preventDefault();
+          const selected = editorState.bpmBeats
+            .filter((b) => editorState.selectedBeatUids.has(b.uid))
+            .sort((a, b) => a.timeMs - b.timeMs);
+          const minTime = selected[0].timeMs;
+          editorState.clipboardBeats = selected.map((b) => ({
+            relTimeMs: b.timeMs - minTime,
+          }));
+          editorState.clipboardKind = "beat";
+          bpmRecordStatusEl.textContent = `Скопировано BPM: ${editorState.clipboardBeats.length}`;
+        } else if (editorState.selectedNoteUids.size > 0) {
           event.preventDefault();
           const selected = editorState.notes
             .filter((n) => editorState.selectedNoteUids.has(n.uid))
@@ -2231,6 +2369,7 @@
             durationMs: n.durationMs,
             lane: n.lane,
           }));
+          editorState.clipboardKind = "note";
           recordStatusEl.textContent = `Скопировано нот: ${editorState.clipboardNotes.length}`;
         }
       }
@@ -2239,7 +2378,25 @@
 
     if ((event.ctrlKey || event.metaKey) && event.code === "KeyV" && !inInput) {
       if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
-        if (editorState.clipboardNotes.length > 0) {
+        if (editorState.clipboardKind === "beat" && editorState.clipboardBeats.length > 0) {
+          event.preventDefault();
+          pushUndoSnapshot();
+          const pastedUids = [];
+          for (const item of editorState.clipboardBeats) {
+            const beat = {
+              uid: editorState.nextUid++,
+              timeMs: Math.max(0, Math.round(editorState.cursorMs + item.relTimeMs)),
+            };
+            editorState.bpmBeats.push(beat);
+            pastedUids.push(beat.uid);
+          }
+          sortBpmBeats();
+          editorState.selectedBeatUids = new Set(pastedUids);
+          editorState.lastSelectedKind = "beat";
+          syncInspector();
+          updateBpmStatus();
+          updateScrollBounds();
+        } else if (editorState.clipboardNotes.length > 0) {
           event.preventDefault();
           pushUndoSnapshot();
           const pastedUids = [];
@@ -2296,9 +2453,9 @@
 
     if ((event.code === "Delete" || event.code === "Backspace") && !inInput) {
       if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
-        if (editorState.lastSelectedKind === "beat" && editorState.selectedBeatUid) {
+        if (editorState.lastSelectedKind === "beat" && editorState.selectedBeatUids.size > 0) {
           event.preventDefault();
-          deleteSelectedBeat();
+          deleteSelectedBeats();
         } else if (editorState.selectedNoteUids.size > 0) {
           event.preventDefault();
           deleteSelectedNotes();
@@ -2362,7 +2519,7 @@
     syncEditorKeyLabels();
 
     setSingleSelectedNote(editorState.notes[0] ? editorState.notes[0].uid : null);
-    editorState.selectedBeatUid = editorState.bpmBeats[0] ? editorState.bpmBeats[0].uid : null;
+    setSingleSelectedBeat(editorState.bpmBeats[0] ? editorState.bpmBeats[0].uid : null);
     editorState.undoStack = [];
     updateUndoButton();
     editorState.bpmBeatFlashes.clear();
