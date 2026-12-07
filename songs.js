@@ -396,7 +396,7 @@
 
   async function loadBuiltinSongsFromServer() {
     try {
-      const response = await fetch("builtin_songs.json", { cache: "no-cache" });
+      const response = await fetch(`builtin_songs.json?t=${Date.now()}`, { cache: "no-store" });
       if (!response.ok) return 0;
       const payload = await response.json();
       return await importSongsFromPayload(payload, { onlyIfNewer: true });
