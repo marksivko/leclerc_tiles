@@ -515,6 +515,24 @@ body.is-touch #modal-key-hints {
   border-color: #ffffff;
 }
 
+.song-row.song-row-admin {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.song-row.song-row-admin .song-row-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.song-row.song-row-admin .song-row-actions .btn {
+  padding: 5px 4px;
+  font-size: 0.74rem;
+  text-align: center;
+}
+
 .song-info {
   min-width: 0;
   display: flex;
@@ -552,6 +570,7 @@ body.is-touch #modal-key-hints {
 .song-meta {
   font-size: 0.75rem;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .song-row-actions {

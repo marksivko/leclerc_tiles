@@ -1657,7 +1657,7 @@
     for (const song of customSongs) {
       const isCurrent = state.mode === "custom" && state.activeCustomSongId === song.id;
       const row = document.createElement("div");
-      row.className = `song-row ${isCurrent ? "active" : ""}`;
+      row.className = `song-row ${isCurrent ? "active" : ""} ${isAdmin ? "song-row-admin" : ""}`;
 
       const info = document.createElement("div");
       info.className = "song-info";
