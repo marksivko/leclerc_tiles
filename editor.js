@@ -80,6 +80,8 @@
     audioFileName: null,
     audioDurationMs: 0,
     pendingAudioOp: null,
+    waveformPeaks: null, // Float32Array of normalized 0..1 peak amplitudes
+    waveformBinsPerSec: 250,
 
     // Timeline view
     pxPerSec: 160,
@@ -185,8 +187,87 @@
     }
     editorState.audioFileName = null;
     editorState.audioDurationMs = 0;
+    editorState.waveformPeaks = null;
     audioStatusEl.textContent = "Аудиофайл не выбран";
     audioRemoveBtn.disabled = true;
+  }
+
+  function decodeAudioCompat(ac, arrayBuffer) {
+    return new Promise((resolve, reject) => {
+      try {
+        const ret = ac.decodeAudioData(
+          arrayBuffer,
+          (decoded) => resolve(decoded),
+          (err) => reject(err || new Error("decodeAudioData failed"))
+        );
+        if (ret && typeof ret.then === "function") {
+          ret.then(resolve, reject);
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  async function buildWaveformFromBlob(blob, url) {
+    if (!blob || typeof blob.arrayBuffer !== "function") return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+
+    let tempCtx = null;
+    try {
+      const ac = editorState.audioCtx || (tempCtx = new AC());
+      const arrayBuf = await blob.arrayBuffer();
+      if (editorState.audioObjectUrl !== url) return;
+
+      const audioBuffer = await decodeAudioCompat(ac, arrayBuf.slice(0));
+      if (editorState.audioObjectUrl !== url) return;
+
+      const binsPerSec = editorState.waveformBinsPerSec;
+      const totalBins = Math.max(1, Math.ceil(audioBuffer.duration * binsPerSec));
+      const peaks = new Float32Array(totalBins);
+      const sampleRate = audioBuffer.sampleRate;
+      const samplesPerBin = sampleRate / binsPerSec;
+      const numChannels = Math.min(2, audioBuffer.numberOfChannels);
+      const channels = [];
+      for (let c = 0; c < numChannels; c++) {
+        channels.push(audioBuffer.getChannelData(c));
+      }
+
+      let maxPeak = 0;
+      const totalSamples = audioBuffer.length;
+      for (let b = 0; b < totalBins; b++) {
+        const startIdx = Math.floor(b * samplesPerBin);
+        const endIdx = Math.min(totalSamples, Math.max(startIdx + 1, Math.floor((b + 1) * samplesPerBin)));
+        const step = Math.max(1, Math.floor((endIdx - startIdx) / 64));
+        let peak = 0;
+        for (let s = startIdx; s < endIdx; s += step) {
+          for (let c = 0; c < numChannels; c++) {
+            const v = Math.abs(channels[c][s]);
+            if (v > peak) peak = v;
+          }
+        }
+        peaks[b] = peak;
+        if (peak > maxPeak) maxPeak = peak;
+      }
+
+      if (maxPeak > 0.0001) {
+        const inv = 1 / maxPeak;
+        for (let b = 0; b < totalBins; b++) {
+          peaks[b] *= inv;
+        }
+      }
+
+      if (editorState.audioObjectUrl === url) {
+        editorState.waveformPeaks = peaks;
+      }
+    } catch {
+      // Ignore waveform decode errors cleanly
+    } finally {
+      if (tempCtx && typeof tempCtx.close === "function") {
+        tempCtx.close().catch(() => {});
+      }
+    }
   }
 
   function readAudioDurationMs(url) {
@@ -221,6 +302,7 @@
     audioStatusEl.textContent = `${editorState.audioFileName}${durSuffix}`;
     audioRemoveBtn.disabled = false;
     updateScrollBounds();
+    buildWaveformFromBlob(blob, url);
     return durationMs;
   }
 
@@ -963,6 +1045,38 @@
       if (rowTop > TRACK_TOP) {
         ctx.fillStyle = "#222222";
         ctx.fillRect(LANE_LABEL_WIDTH, rowTop, TIMELINE_WIDTH, 1);
+      }
+    }
+
+    // 0b. Full-height translucent audio waveform behind the 4 note lanes
+    if (editorState.waveformPeaks && editorState.waveformPeaks.length > 0) {
+      const peaks = editorState.waveformPeaks;
+      const totalBins = peaks.length;
+      const binsPerSec = editorState.waveformBinsPerSec;
+      const centerY = TRACK_TOP + TRACK_HEIGHT / 2;
+      const maxHalfH = TRACK_HEIGHT * 0.46;
+
+      ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.fillRect(LANE_LABEL_WIDTH, Math.round(centerY), TIMELINE_WIDTH, 1);
+
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+      const scrollSec = editorState.scrollMs / 1000;
+      const secPerPx = 1 / editorState.pxPerSec;
+
+      for (let px = 0; px < TIMELINE_WIDTH; px++) {
+        const t0 = scrollSec + px * secPerPx;
+        if (t0 < 0) continue;
+        const b0 = Math.floor(t0 * binsPerSec);
+        if (b0 >= totalBins) break;
+        const b1 = Math.min(totalBins - 1, Math.max(b0, Math.floor((t0 + secPerPx) * binsPerSec)));
+        let amp = 0;
+        for (let b = b0; b <= b1; b++) {
+          if (peaks[b] > amp) amp = peaks[b];
+        }
+        if (amp > 0.01) {
+          const halfH = Math.max(1, amp * maxHalfH);
+          ctx.fillRect(LANE_LABEL_WIDTH + px, centerY - halfH, 1, halfH * 2);
+        }
       }
     }
 
