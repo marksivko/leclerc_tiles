@@ -231,6 +231,41 @@
   let soundEnabled = true;
   const gameAudio = new Audio();
   gameAudio.preload = "auto";
+  gameAudio.playsInline = true;
+
+  // Tiny silent WAV (0.1s 8kHz mono PCM) to force iOS AVAudioSession into Playback mode
+  // so Web Audio API plays even when the iPhone hardware Silent/Ringer switch is ON.
+  const SILENT_WAV_DATA_URL = (() => {
+    const sampleRate = 8000;
+    const numSamples = 800;
+    const buf = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, numSamples * 2, true);
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return `data:audio/wav;base64,${btoa(bin)}`;
+  })();
+
+  const iosSessionAudio = new Audio(SILENT_WAV_DATA_URL);
+  iosSessionAudio.loop = true;
+  iosSessionAudio.playsInline = true;
+  iosSessionAudio.preload = "auto";
 
   // Game state
   const state = {
@@ -278,6 +313,13 @@
 
   function ensureAudioContext(forceCreate = false) {
     if (!soundEnabled && !forceCreate) return null;
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== "playback") {
+        navigator.audioSession.type = "playback";
+      }
+    } catch {
+      // ignore if audioSession API is unavailable
+    }
     if (!audioCtx) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (AudioContextClass) {
@@ -288,6 +330,54 @@
       audioCtx.resume().catch(() => {});
     }
     return audioCtx;
+  }
+
+  function unlockIosAudioGesture(ac) {
+    // 1. Synchronously play a 1-sample silent Web Audio buffer inside the user gesture
+    //    so iOS Safari keeps AudioContext unlocked across async IndexedDB/decode awaits.
+    if (ac) {
+      try {
+        if (ac.state === "suspended") {
+          ac.resume().catch(() => {});
+        }
+        const silentBuf = ac.createBuffer(1, 1, 22050);
+        const src = ac.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ac.destination);
+        src.start(0);
+      } catch {
+        // ignore
+      }
+    }
+    // 2. Start silent HTMLAudioElement inside the user gesture to switch iOS AVAudioSession
+    //    to Playback category (audible even with hardware Silent switch ON).
+    if (soundEnabled) {
+      try {
+        iosSessionAudio.muted = false;
+        iosSessionAudio.volume = 0.01;
+        const p = iosSessionAudio.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function decodeAudioDataCompat(ac, arrayBuffer) {
+    return new Promise((resolve, reject) => {
+      try {
+        const ret = ac.decodeAudioData(
+          arrayBuffer,
+          (decoded) => resolve(decoded),
+          (err) => reject(err || new Error("decodeAudioData failed"))
+        );
+        if (ret && typeof ret.then === "function") {
+          ret.then(resolve, reject);
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
   }
 
   function playNoteSound(freqHz) {
@@ -408,6 +498,11 @@
     } catch {
       // ignore if media not ready
     }
+    try {
+      iosSessionAudio.pause();
+    } catch {
+      // ignore
+    }
   }
 
   function clearGameAudio() {
@@ -455,7 +550,7 @@
       try {
         const arrayBuf = await record.blob.arrayBuffer();
         if (token !== state.sessionToken) return false;
-        const decoded = await ac.decodeAudioData(arrayBuf.slice(0));
+        const decoded = await decodeAudioDataCompat(ac, arrayBuf.slice(0));
         if (token !== state.sessionToken) return false;
         state.decodedAudioBuffer = decoded;
         return true;
@@ -658,7 +753,7 @@
     currentSongBadgeEl.textContent = `Случайная · ${RANDOM_TOTAL_NOTES} нот`;
   }
 
-  function resetGameState() {
+  function resetGameState({ skipAudioPreload = false } = {}) {
     state.sessionToken += 1;
     stopAllHeldVoices();
     stopGameAudio();
@@ -681,7 +776,9 @@
           ? LEAD_IN_SECONDS + state.audioDurationSec
           : 0;
       if (state.hasCustomAudio) {
-        ensureGameAudioLoaded(customSong.id, customSong.updatedAt || 0);
+        if (!skipAudioPreload) {
+          ensureGameAudioLoaded(customSong.id, customSong.updatedAt || 0);
+        }
       } else {
         clearGameAudio();
       }
@@ -752,7 +849,8 @@
       document.activeElement.blur();
     }
     const ac = ensureAudioContext(true);
-    resetGameState();
+    resetGameState({ skipAudioPreload: true });
+    unlockIosAudioGesture(ac);
     const token = state.sessionToken;
 
     if (state.totalNotes === 0) {
