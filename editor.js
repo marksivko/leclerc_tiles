@@ -34,48 +34,30 @@
   const audioRemoveBtn = document.getElementById("editor-audio-remove-btn");
   const audioStatusEl = document.getElementById("editor-audio-status");
 
-  // BPM recording & inspector DOM
+  // BPM & cursor DOM
   const bpmRecordToggleBtn = document.getElementById("bpm-record-toggle-btn");
   const bpmRecordPadBtn = document.getElementById("bpm-record-pad-btn");
-  const addBpmBeatBtn = document.getElementById("add-bpm-beat-btn");
   const clearBpmBeatsBtn = document.getElementById("clear-bpm-beats-btn");
   const bpmRecordStatusEl = document.getElementById("bpm-record-status");
-  const selectedBpmInfoEl = document.getElementById("selected-bpm-info");
   const bpmCursorInput = document.getElementById("bpm-cursor-input");
   const cursorZeroBtn = document.getElementById("cursor-zero-btn");
-  const bpmBeatTimeInput = document.getElementById("bpm-beat-time-input");
-  const deleteBpmBeatBtn = document.getElementById("delete-bpm-beat-btn");
 
   // Note recording DOM
   const recordToggleBtn = document.getElementById("record-toggle-btn");
-  const recordKeysHintEl = document.getElementById("record-keys-hint");
+  const recordPadsGridEl = document.getElementById("record-pads-grid");
   const recordPadBtns = Array.from(document.querySelectorAll(".btn-record-pad-lane"));
-  const recordMetronomeCb = document.getElementById("record-metronome-cb");
   const recordStatusEl = document.getElementById("record-status");
 
   // Timeline & snap DOM
   const previewMetronomeCb = document.getElementById("preview-metronome-cb");
   const previewToggleBtn = document.getElementById("preview-toggle-btn");
   const undoBtn = document.getElementById("undo-btn");
-  const addNoteBtn = document.getElementById("add-note-btn");
-  const clearNotesBtn = document.getElementById("clear-notes-btn");
-  const zoomOutBtn = document.getElementById("zoom-out-btn");
-  const zoomInBtn = document.getElementById("zoom-in-btn");
-  const zoomLabelEl = document.getElementById("zoom-label");
   const snapSelect = document.getElementById("snap-select");
   const quantizeNotesBtn = document.getElementById("quantize-notes-btn");
 
   const editorCanvas = document.getElementById("editor-canvas");
   const ctx = editorCanvas.getContext("2d");
   const scrollRange = document.getElementById("timeline-scroll");
-
-  // Note inspector DOM
-  const selectedInfoEl = document.getElementById("selected-note-info");
-  const noteLaneSelect = document.getElementById("note-lane-select");
-  const noteStartInput = document.getElementById("note-start-input");
-  const noteEndInput = document.getElementById("note-end-input");
-  const noteDurationInput = document.getElementById("note-duration-input");
-  const deleteNoteBtn = document.getElementById("delete-note-btn");
 
   const editorState = {
     isOpen: false,
@@ -168,13 +150,6 @@
       if (recordPadBtns[i]) {
         recordPadBtns[i].textContent = `${i + 1} · ${label}`;
       }
-      if (noteLaneSelect && noteLaneSelect.options[i]) {
-        noteLaneSelect.options[i].textContent = `${i + 1} · ${label}`;
-      }
-    }
-    if (recordKeysHintEl) {
-      const strongKeys = keys.map((k) => `<strong>${escapeHtmlText(k.label)}</strong>`).join(", ");
-      recordKeysHintEl.innerHTML = `Поставьте курсор в нужное место, нажмите «Начать запись», затем нажимайте и удерживайте клавиши ${strongKeys} или кнопки ниже. Можно зажимать несколько клавиш одновременно. При перезаписи удаляются только старые ноты внутри записанного отрезка.`;
     }
   }
 
@@ -666,64 +641,7 @@
   }
 
   function syncInspector() {
-    const selectedCount = editorState.selectedNoteUids.size;
-    const note = getSelectedNote();
-    const keys = getLaneKeys();
-    if (selectedCount === 0) {
-      selectedInfoEl.textContent = "Кликните по ноте или выделите несколько нот рамкой на таймлайне";
-      noteLaneSelect.disabled = true;
-      noteStartInput.value = "";
-      noteEndInput.value = "";
-      noteDurationInput.value = "";
-      noteStartInput.disabled = true;
-      noteEndInput.disabled = true;
-      noteDurationInput.disabled = true;
-      deleteNoteBtn.disabled = true;
-      deleteNoteBtn.textContent = "Удалить ноту";
-    } else if (selectedCount > 1) {
-      selectedInfoEl.textContent = `Выбрано нот: ${selectedCount} — перетаскивайте их вместе по времени и дорожкам`;
-      const selectedNotes = editorState.notes.filter((n) => editorState.selectedNoteUids.has(n.uid));
-      const firstLane = selectedNotes[0] ? selectedNotes[0].lane : 0;
-      noteLaneSelect.disabled = false;
-      noteLaneSelect.value = String(firstLane);
-      noteStartInput.value = "";
-      noteEndInput.value = "";
-      noteDurationInput.value = "";
-      noteStartInput.disabled = true;
-      noteEndInput.disabled = true;
-      noteDurationInput.disabled = true;
-      deleteNoteBtn.disabled = false;
-      deleteNoteBtn.textContent = `Удалить ноты (${selectedCount})`;
-    } else if (note) {
-      const idx = editorState.notes.indexOf(note) + 1;
-      const keyLabel = keys[note.lane] ? keys[note.lane].label : String(note.lane + 1);
-      selectedInfoEl.textContent = `Нота №${idx} из ${editorState.notes.length} · линия ${note.lane + 1} (${keyLabel})`;
-      noteLaneSelect.disabled = false;
-      noteLaneSelect.value = String(note.lane);
-      noteStartInput.disabled = false;
-      noteEndInput.disabled = false;
-      noteDurationInput.disabled = false;
-      deleteNoteBtn.disabled = false;
-      deleteNoteBtn.textContent = "Удалить ноту";
-      noteStartInput.value = String(note.startMs);
-      noteEndInput.value = String(note.startMs + note.durationMs);
-      noteDurationInput.value = String(note.durationMs);
-    }
-
-    const beat = getSelectedBeat();
-    if (!beat) {
-      selectedBpmInfoEl.textContent =
-        "Кликните по маркеру удара на линейке, чтобы изменить позицию, или по пустому месту — чтобы поставить курсор";
-      bpmBeatTimeInput.value = "";
-      bpmBeatTimeInput.disabled = true;
-      deleteBpmBeatBtn.disabled = true;
-    } else {
-      const bIdx = editorState.bpmBeats.indexOf(beat) + 1;
-      selectedBpmInfoEl.textContent = `Удар BPM №${bIdx} из ${editorState.bpmBeats.length} (без длины)`;
-      bpmBeatTimeInput.disabled = false;
-      deleteBpmBeatBtn.disabled = false;
-      bpmBeatTimeInput.value = String(beat.timeMs);
-    }
+    // Bottom note/BPM inspector panels removed for unified 2-panel editor
   }
 
   function stopPreview({ keepPosition = false } = {}) {
@@ -799,9 +717,10 @@
       editorState.scrollMs = Math.max(0, startMs - visibleMs * 0.2);
     }
 
-    bpmRecordToggleBtn.textContent = "Стоп запись BPM";
+    bpmRecordToggleBtn.textContent = "Стоп BPM";
     bpmRecordToggleBtn.classList.add("btn-recording-on");
     bpmRecordPadBtn.disabled = false;
+    bpmRecordPadBtn.classList.remove("hidden");
 
     const canPlayAudio =
       Boolean(editorState.audioObjectUrl) &&
@@ -833,9 +752,10 @@
     }
     editorState.bpmSessionBeatUids.clear();
     editorState.bpmRecordPhase = "idle";
-    bpmRecordToggleBtn.textContent = "Начать запись BPM";
+    bpmRecordToggleBtn.textContent = "Запись BPM";
     bpmRecordToggleBtn.classList.remove("btn-recording-on");
     bpmRecordPadBtn.classList.remove("active");
+    bpmRecordPadBtn.classList.add("hidden");
     bpmRecordPadBtn.disabled = true;
     updateBpmStatus();
   }
@@ -898,6 +818,7 @@
 
     recordToggleBtn.textContent = "Стоп запись";
     recordToggleBtn.classList.add("btn-recording-on");
+    if (recordPadsGridEl) recordPadsGridEl.classList.remove("hidden");
     for (const btn of recordPadBtns) {
       btn.disabled = false;
       btn.classList.remove("active");
@@ -975,8 +896,9 @@
     stopAllRecVoices();
     editorState.recActiveNotes = [null, null, null, null];
     editorState.recordPhase = "idle";
-    recordToggleBtn.textContent = "Начать запись";
+    recordToggleBtn.textContent = "Запись нот";
     recordToggleBtn.classList.remove("btn-recording-on");
+    if (recordPadsGridEl) recordPadsGridEl.classList.add("hidden");
     for (const btn of recordPadBtns) {
       btn.classList.remove("active");
       btn.disabled = true;
@@ -1412,7 +1334,7 @@
         }
 
         // Play metronome ticks while recording notes if enabled and BPM beats exist
-        if (recordMetronomeCb.checked && editorState.bpmBeats.length > 0) {
+        if (previewMetronomeCb.checked && editorState.bpmBeats.length > 0) {
           const ticks = getMetronomeTicksForRecording();
           for (const tick of ticks) {
             if (tick.timeMs > editorState.lastMetronomeScanMs && tick.timeMs <= currentMs) {
@@ -1876,7 +1798,6 @@
         const nextPx = Math.max(60, Math.min(480, Math.round(editorState.pxPerSec * factor)));
         if (nextPx !== editorState.pxPerSec) {
           editorState.pxPerSec = nextPx;
-          zoomLabelEl.textContent = `${Math.round((editorState.pxPerSec / 160) * 100)}%`;
           editorState.scrollMs = Math.max(
             0,
             anchorMs - ((clampedX - LANE_LABEL_WIDTH) / editorState.pxPerSec) * 1000
@@ -1979,7 +1900,27 @@
     updateRecordStatus();
   });
 
-  // BPM controls & inspector
+  function deleteSelectedNotes() {
+    if (editorState.selectedNoteUids.size === 0) return;
+    pushUndoSnapshot();
+    editorState.notes = editorState.notes.filter((n) => !editorState.selectedNoteUids.has(n.uid));
+    editorState.selectedNoteUids.clear();
+    syncInspector();
+    updateScrollBounds();
+    updateRecordStatus();
+  }
+
+  function deleteSelectedBeat() {
+    if (!editorState.selectedBeatUid) return;
+    pushUndoSnapshot();
+    editorState.bpmBeats = editorState.bpmBeats.filter((b) => b.uid !== editorState.selectedBeatUid);
+    editorState.selectedBeatUid = null;
+    syncInspector();
+    updateBpmStatus();
+    updateScrollBounds();
+  }
+
+  // BPM & cursor controls
   bpmRecordToggleBtn.addEventListener("click", () => {
     if (editorState.bpmRecordPhase === "idle") {
       startBpmRecording();
@@ -1993,47 +1934,12 @@
     handleBpmPressDown();
   });
 
-  addBpmBeatBtn.addEventListener("click", () => {
-    stopBpmRecording();
-    pushUndoSnapshot();
-    let nextMs = 0;
-    if (editorState.bpmBeats.length === 1) {
-      nextMs = editorState.bpmBeats[0].timeMs + 2000;
-    } else if (editorState.bpmBeats.length >= 2) {
-      const last = editorState.bpmBeats[editorState.bpmBeats.length - 1].timeMs;
-      const prev = editorState.bpmBeats[editorState.bpmBeats.length - 2].timeMs;
-      nextMs = last + Math.max(200, last - prev);
-    }
-    const beat = {
-      uid: editorState.nextUid++,
-      timeMs: Math.round(nextMs),
-    };
-    editorState.bpmBeats.push(beat);
-    sortBpmBeats();
-    editorState.selectedBeatUid = beat.uid;
-    editorState.lastSelectedKind = "beat";
-    syncInspector();
-    updateBpmStatus();
-    updateScrollBounds();
-  });
-
   clearBpmBeatsBtn.addEventListener("click", () => {
     stopBpmRecording();
     if (editorState.bpmBeats.length === 0) return;
     pushUndoSnapshot();
     editorState.bpmBeats = [];
     editorState.selectedBeatUid = null;
-    syncInspector();
-    updateBpmStatus();
-    updateScrollBounds();
-  });
-
-  bpmBeatTimeInput.addEventListener("change", () => {
-    const beat = getSelectedBeat();
-    if (!beat) return;
-    pushUndoSnapshot();
-    beat.timeMs = Math.max(0, Math.round(Number(bpmBeatTimeInput.value) || 0));
-    sortBpmBeats();
     syncInspector();
     updateBpmStatus();
     updateScrollBounds();
@@ -2050,75 +1956,9 @@
     updateScrollBounds();
   });
 
-  deleteBpmBeatBtn.addEventListener("click", () => {
-    if (!editorState.selectedBeatUid) return;
-    pushUndoSnapshot();
-    editorState.bpmBeats = editorState.bpmBeats.filter((b) => b.uid !== editorState.selectedBeatUid);
-    editorState.selectedBeatUid = null;
-    syncInspector();
-    updateBpmStatus();
-    updateScrollBounds();
-  });
-
   // Song lane mode selector
   laneModeSelect.addEventListener("change", () => {
     editorState.laneMode = laneModeSelect.value === "random" ? "random" : "fixed";
-  });
-
-  // Note inspector inputs
-  noteLaneSelect.addEventListener("change", () => {
-    if (editorState.selectedNoteUids.size === 0) return;
-    const nextLane = Math.max(0, Math.min(LANE_COUNT - 1, Number(noteLaneSelect.value) || 0));
-    pushUndoSnapshot();
-    for (const n of editorState.notes) {
-      if (editorState.selectedNoteUids.has(n.uid)) {
-        n.lane = nextLane;
-      }
-    }
-    sortNotes();
-    syncInspector();
-  });
-
-  noteStartInput.addEventListener("change", () => {
-    const note = getSelectedNote();
-    if (!note) return;
-    pushUndoSnapshot();
-    note.startMs = Math.max(0, Math.round(Number(noteStartInput.value) || 0));
-    sortNotes();
-    syncInspector();
-    updateScrollBounds();
-    updateRecordStatus();
-  });
-
-  noteEndInput.addEventListener("change", () => {
-    const note = getSelectedNote();
-    if (!note) return;
-    pushUndoSnapshot();
-    const endMs = Math.max(note.startMs + MIN_DURATION_MS, Math.round(Number(noteEndInput.value) || 0));
-    note.durationMs = endMs - note.startMs;
-    syncInspector();
-    updateScrollBounds();
-    updateRecordStatus();
-  });
-
-  noteDurationInput.addEventListener("change", () => {
-    const note = getSelectedNote();
-    if (!note) return;
-    pushUndoSnapshot();
-    note.durationMs = Math.max(MIN_DURATION_MS, Math.round(Number(noteDurationInput.value) || MIN_DURATION_MS));
-    syncInspector();
-    updateScrollBounds();
-    updateRecordStatus();
-  });
-
-  deleteNoteBtn.addEventListener("click", () => {
-    if (editorState.selectedNoteUids.size === 0) return;
-    pushUndoSnapshot();
-    editorState.notes = editorState.notes.filter((n) => !editorState.selectedNoteUids.has(n.uid));
-    editorState.selectedNoteUids.clear();
-    syncInspector();
-    updateScrollBounds();
-    updateRecordStatus();
   });
 
   // Note recording & toolbar controls
@@ -2166,58 +2006,6 @@
 
   undoBtn.addEventListener("click", () => {
     performUndo();
-  });
-
-  addNoteBtn.addEventListener("click", () => {
-    stopRecording();
-    stopBpmRecording();
-    pushUndoSnapshot();
-    const sel = getSelectedNote();
-    const targetLane = sel ? sel.lane : 0;
-    let nextStart = editorState.cursorMs;
-    if (editorState.notes.length > 0 && nextStart === 0) {
-      const last = editorState.notes[editorState.notes.length - 1];
-      nextStart = last.startMs + last.durationMs + 220;
-    }
-    const note = {
-      uid: editorState.nextUid++,
-      lane: targetLane,
-      startMs: snapValue(nextStart),
-      durationMs: 160,
-    };
-    editorState.notes.push(note);
-    sortNotes();
-    setSingleSelectedNote(note.uid);
-    editorState.lastSelectedKind = "note";
-    syncInspector();
-    updateScrollBounds();
-    updateRecordStatus();
-  });
-
-  clearNotesBtn.addEventListener("click", () => {
-    stopRecording();
-    stopBpmRecording();
-    stopPreview();
-    if (editorState.notes.length === 0) return;
-    pushUndoSnapshot();
-    editorState.notes = [];
-    editorState.selectedNoteUids.clear();
-    editorState.scrollMs = 0;
-    syncInspector();
-    updateScrollBounds();
-    updateRecordStatus();
-  });
-
-  zoomInBtn.addEventListener("click", () => {
-    editorState.pxPerSec = Math.min(480, Math.round(editorState.pxPerSec * 1.25));
-    zoomLabelEl.textContent = `${Math.round((editorState.pxPerSec / 160) * 100)}%`;
-    updateScrollBounds();
-  });
-
-  zoomOutBtn.addEventListener("click", () => {
-    editorState.pxPerSec = Math.max(60, Math.round(editorState.pxPerSec / 1.25));
-    zoomLabelEl.textContent = `${Math.round((editorState.pxPerSec / 160) * 100)}%`;
-    updateScrollBounds();
   });
 
   function parseSnapSelect(rawVal) {
@@ -2510,10 +2298,10 @@
       if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
         if (editorState.lastSelectedKind === "beat" && editorState.selectedBeatUid) {
           event.preventDefault();
-          deleteBpmBeatBtn.click();
+          deleteSelectedBeat();
         } else if (editorState.selectedNoteUids.size > 0) {
           event.preventDefault();
-          deleteNoteBtn.click();
+          deleteSelectedNotes();
         }
       }
       return;

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Piano Tiles — Прототип</title>
-  <link rel="stylesheet" href="style.css?v=20261207-3" />
+  <link rel="stylesheet" href="style.css?v=20261207-4" />
 </head>
 <body>
   <div class="app" id="app-root">
@@ -131,147 +131,88 @@
       </div>
     </main>
 
-    <!-- RHYTHM EDITOR VIEW -->
+    <!-- RHYTHM EDITOR VIEW (2 unified panels) -->
     <section class="editor-view hidden" id="editor-view">
-      <div class="editor-top-bar">
-        <div class="editor-field">
-          <label for="editor-song-name">Название песни</label>
-          <input id="editor-song-name" type="text" maxlength="48" placeholder="Например: Мой ритм" />
-        </div>
-        <div class="editor-field editor-field-compact">
-          <label for="editor-lane-mode">Режим нот в игре</label>
-          <select id="editor-lane-mode">
-            <option value="fixed">Записанные (4 клавиши)</option>
-            <option value="random">Случайные дорожки</option>
-          </select>
-        </div>
-        <div class="editor-top-actions">
-          <button id="editor-save-btn" class="btn btn-secondary" type="button">Сохранить</button>
-          <button id="editor-save-play-btn" class="btn btn-primary btn-auto" type="button">Сохранить и играть</button>
-          <button id="editor-back-btn" class="btn btn-secondary" type="button">К игре</button>
-        </div>
-      </div>
-
-      <div class="editor-panel">
-        <div class="editor-section-header">
-          <div>
-            <h3>Аудиофайл песни</h3>
-            <p class="editor-hint">
-              При добавлении аудиофайла во время игры звучит сама песня без звука нажатия нот; при проигрыше звучит сигнал ошибки и песня останавливается.
-            </p>
+      <!-- Panel 1: Song Meta, Lane Mode, Audio & Save -->
+      <div class="editor-panel editor-meta-panel">
+        <div class="editor-meta-row">
+          <div class="editor-field">
+            <label for="editor-song-name">Название песни</label>
+            <input id="editor-song-name" type="text" maxlength="48" placeholder="Например: Мой ритм" />
           </div>
-          <div class="audio-file-status" id="editor-audio-status">Аудиофайл не выбран</div>
+          <div class="editor-field editor-field-compact">
+            <label for="editor-lane-mode">Режим нот в игре</label>
+            <select id="editor-lane-mode">
+              <option value="fixed">Записанные (4 клавиши)</option>
+              <option value="random">Случайные дорожки</option>
+            </select>
+          </div>
+          <div class="editor-top-actions">
+            <button id="editor-save-btn" class="btn btn-secondary" type="button">Сохранить</button>
+            <button id="editor-save-play-btn" class="btn btn-primary btn-auto" type="button">Сохранить и играть</button>
+            <button id="editor-back-btn" class="btn btn-secondary" type="button">К игре</button>
+          </div>
         </div>
-        <div class="audio-file-controls">
+
+        <div class="editor-audio-row">
           <input id="editor-audio-input" type="file" accept="audio/*" class="hidden" />
-          <button id="editor-audio-btn" class="btn btn-secondary" type="button">
+          <button id="editor-audio-btn" class="btn btn-secondary btn-compact" type="button">
             Выбрать аудиофайл
           </button>
-          <button id="editor-audio-remove-btn" class="btn btn-secondary" type="button" disabled>
+          <button id="editor-audio-remove-btn" class="btn btn-secondary btn-compact" type="button" disabled>
             Удалить аудио
           </button>
+          <div class="audio-file-status" id="editor-audio-status">Аудиофайл не выбран</div>
         </div>
       </div>
 
-      <div class="editor-panel">
+      <!-- Panel 2: Unified 4-Lane Timeline + Live Note & BPM Recording -->
+      <div class="editor-panel editor-main-panel">
         <div class="editor-section-header">
           <div>
-            <h3>Запись BPM (удары метронома)</h3>
+            <h3>Таймлайн нот (4 дорожки)</h3>
             <p class="editor-hint">
-              Выберите место на линейке таймлайна (или задайте курсор в мс), нажмите «Начать запись BPM» и отстукивайте <strong>Space</strong> (или кнопкой) первую долю каждого такта. При перезаписи удаляются только старые удары BPM внутри нового записанного отрезка.
+              <strong>Shift</strong> — только вертикаль · <strong>↑/↓</strong> — дорожка · <strong>Ctrl+C/V</strong> — копир./встав. · <strong>Del</strong> — удалить · <strong>Ctrl+Z</strong> — отмена · <strong>Ctrl+колесо</strong> — масштаб · <strong>Shift+колесо</strong> — прокрутка · <strong>Space</strong> — пауза/пуск · двойной клик — добавить ноту
             </p>
           </div>
-          <div class="record-status" id="bpm-record-status">Ударов BPM: 0</div>
+          <div class="editor-status-group">
+            <div class="record-status" id="record-status">Готово · Ноты: 0</div>
+            <div class="record-status" id="bpm-record-status">BPM: 0</div>
+          </div>
         </div>
 
-        <div class="record-controls">
-          <button id="bpm-record-toggle-btn" class="btn btn-secondary" type="button">
-            Начать запись BPM
+        <div class="editor-transport-row">
+          <button id="record-toggle-btn" class="btn btn-secondary btn-compact" type="button">
+            Запись нот
           </button>
-          <button id="bpm-record-pad-btn" class="btn btn-record-pad" type="button" disabled>
-            Отстучать первую долю (Space)
+          <button id="bpm-record-toggle-btn" class="btn btn-secondary btn-compact" type="button">
+            Запись BPM
           </button>
-          <button id="add-bpm-beat-btn" class="btn btn-secondary btn-compact" type="button">
-            + Удар BPM
+          <button id="bpm-record-pad-btn" class="btn btn-record-pad btn-compact hidden" type="button" disabled>
+            Отстучать BPM (Space)
           </button>
-          <button id="clear-bpm-beats-btn" class="btn btn-secondary btn-compact" type="button">
-            Очистить BPM
+          <button id="preview-toggle-btn" class="btn btn-secondary btn-compact" type="button">
+            Прослушать (Space)
+          </button>
+          <label class="checkbox-label">
+            <input type="checkbox" id="preview-metronome-cb" checked />
+            Метроном
+          </label>
+          <button id="undo-btn" class="btn btn-secondary btn-compact" type="button" disabled>
+            Отменить (Ctrl+Z)
           </button>
         </div>
 
-        <div class="bpm-inspector">
-          <span class="editor-hint" id="selected-bpm-info">Кликните по маркеру удара на линейке, чтобы изменить позицию, или по пустому месту — чтобы поставить курсор</span>
+        <div class="timeline-controls-row">
           <div class="bpm-inspector-controls">
             <label for="bpm-cursor-input">Курсор (мс):</label>
             <input id="bpm-cursor-input" type="number" min="0" step="50" value="0" />
             <button id="cursor-zero-btn" class="btn btn-secondary btn-compact" type="button">
               В начало
             </button>
-            <span class="bpm-divider">|</span>
-            <label for="bpm-beat-time-input">Удар (мс):</label>
-            <input id="bpm-beat-time-input" type="number" min="0" step="10" disabled />
-            <button id="delete-bpm-beat-btn" class="btn btn-secondary btn-compact" type="button" disabled>
-              Удалить удар
+            <button id="clear-bpm-beats-btn" class="btn btn-secondary btn-compact" type="button">
+              Очистить BPM
             </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="editor-panel">
-        <div class="editor-section-header">
-          <div>
-            <h3>Живая запись нот (4 клавиши)</h3>
-            <p class="editor-hint" id="record-keys-hint">
-              Поставьте курсор в нужное место, нажмите «Начать запись», затем нажимайте и удерживайте клавиши <strong>F</strong>, <strong>G</strong>, <strong>H</strong>, <strong>J</strong> или кнопки ниже. При перезаписи удаляются только старые ноты внутри записанного отрезка.
-            </p>
-          </div>
-          <div class="record-status" id="record-status">Готово · Ноты: 0</div>
-        </div>
-
-        <div class="record-controls">
-          <button id="record-toggle-btn" class="btn btn-secondary" type="button">
-            Начать запись
-          </button>
-          <label class="checkbox-label">
-            <input type="checkbox" id="record-metronome-cb" checked />
-            Звук метронома при записи
-          </label>
-        </div>
-
-        <div class="record-pads-grid" id="record-pads-grid">
-          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="0" disabled>1 · F</button>
-          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="1" disabled>2 · G</button>
-          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="2" disabled>3 · H</button>
-          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="3" disabled>4 · J</button>
-        </div>
-      </div>
-
-      <div class="editor-panel">
-        <div class="editor-section-header">
-          <div>
-            <h3>Таймлайн нот (4 дорожки)</h3>
-            <p class="editor-hint">
-              Перетаскивайте ноты по времени и между 4 дорожками (<strong>Shift</strong> — только по вертикали, <strong>↑/↓</strong> — сдвиг дорожки). <strong>Ctrl+C / Ctrl+V</strong> — копировать/вставить в курсор, <strong>Ctrl+Z</strong> — отмена, <strong>Ctrl+колесо</strong> — масштаб, <strong>Shift+колесо</strong> — прокрутка, <strong>Space</strong> — прослушать/пауза. Двойной клик — добавить ноту.
-            </p>
-          </div>
-          <div class="timeline-toolbar">
-            <label class="checkbox-label">
-              <input type="checkbox" id="preview-metronome-cb" checked />
-              Метроном
-            </label>
-            <button id="preview-toggle-btn" class="btn btn-secondary btn-compact" type="button">Прослушать (Space)</button>
-            <button id="undo-btn" class="btn btn-secondary btn-compact" type="button" disabled>Отменить (Ctrl+Z)</button>
-            <button id="add-note-btn" class="btn btn-secondary btn-compact" type="button">+ Нота</button>
-            <button id="clear-notes-btn" class="btn btn-secondary btn-compact" type="button">Очистить</button>
-          </div>
-        </div>
-
-        <div class="timeline-controls-row">
-          <div class="timeline-zoom-group">
-            <span>Масштаб:</span>
-            <button id="zoom-out-btn" class="btn btn-secondary btn-compact" type="button">−</button>
-            <span id="zoom-label">100%</span>
-            <button id="zoom-in-btn" class="btn btn-secondary btn-compact" type="button">+</button>
           </div>
           <div class="timeline-snap-group">
             <label for="snap-select">Привязка:</label>
@@ -299,48 +240,19 @@
           <label for="timeline-scroll">Прокрутка</label>
           <input id="timeline-scroll" type="range" min="0" max="10000" value="0" step="10" />
         </div>
-      </div>
 
-      <div class="editor-panel">
-        <div class="editor-section-header">
-          <h3>Выбранная нота</h3>
-          <span class="editor-hint" id="selected-note-info">Кликните по ноте на таймлайне, чтобы подправить её вручную</span>
-        </div>
-
-        <div class="note-inspector" id="note-inspector">
-          <div class="inspector-field">
-            <label for="note-lane-select">Клавиша / линия</label>
-            <select id="note-lane-select" disabled>
-              <option value="0">1 · F</option>
-              <option value="1">2 · G</option>
-              <option value="2">3 · H</option>
-              <option value="3">4 · J</option>
-            </select>
-          </div>
-          <div class="inspector-field">
-            <label for="note-start-input">Нажатие (мс)</label>
-            <input id="note-start-input" type="number" min="0" step="10" disabled />
-          </div>
-          <div class="inspector-field">
-            <label for="note-end-input">Отпускание (мс)</label>
-            <input id="note-end-input" type="number" min="60" step="10" disabled />
-          </div>
-          <div class="inspector-field">
-            <label for="note-duration-input">Длительность (мс)</label>
-            <input id="note-duration-input" type="number" min="60" step="10" disabled />
-          </div>
-          <div class="inspector-actions">
-            <button id="delete-note-btn" class="btn btn-secondary" type="button" disabled>
-              Удалить ноту
-            </button>
-          </div>
+        <div class="record-pads-grid hidden" id="record-pads-grid">
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="0" disabled>1 · F</button>
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="1" disabled>2 · G</button>
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="2" disabled>3 · H</button>
+          <button class="btn btn-record-pad btn-record-pad-lane" type="button" data-lane="3" disabled>4 · J</button>
         </div>
       </div>
     </section>
   </div>
 
-  <script src="songs.js?v=20261207-3"></script>
-  <script src="editor.js?v=20261207-3"></script>
-  <script src="game.js?v=20261207-3"></script>
+  <script src="songs.js?v=20261207-4"></script>
+  <script src="editor.js?v=20261207-4"></script>
+  <script src="game.js?v=20261207-4"></script>
 </body>
 </html>
