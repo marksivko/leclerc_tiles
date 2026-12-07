@@ -188,6 +188,56 @@
     ["Удерживайте", "#d4d4d4"],
     ["Ошибка", "#ef4444"],
   ].forEach(([label, color]) => getJudgmentSprite(label, color));
+
+  // Pre-rendered digit sprites for top-left translucent note counter (zero fillText lag on iOS)
+  const counterDigitSprites = { lg: new Map(), sm: new Map() };
+  function buildCounterDigitSprites(sizeKey, fontSize, fontWeight) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const chars = "0123456789/";
+    const charW = Math.ceil(fontSize * 0.62);
+    const charH = Math.ceil(fontSize * 1.15);
+    for (const ch of chars) {
+      const off = document.createElement("canvas");
+      off.width = charW * dpr;
+      off.height = charH * dpr;
+      const octx = off.getContext("2d");
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.font = `${fontWeight} ${fontSize}px -apple-system, system-ui, 'Segoe UI', sans-serif`;
+      octx.textAlign = "center";
+      octx.textBaseline = "middle";
+      octx.fillStyle = "#ffffff";
+      octx.fillText(ch, charW / 2, charH / 2);
+      counterDigitSprites[sizeKey].set(ch, { canvas: off, width: charW, height: charH });
+    }
+  }
+  buildCounterDigitSprites("lg", 36, "600");
+  buildCounterDigitSprites("sm", 17, "500");
+
+  function drawNoteCounter() {
+    const countStr = String(state.hitsCount);
+    const totalStr = `/${state.totalNotes}`;
+    let x = 14;
+    const y = 10;
+
+    ctx.globalAlpha = 0.22;
+    for (let i = 0; i < countStr.length; i++) {
+      const sp = counterDigitSprites.lg.get(countStr[i]);
+      if (!sp) continue;
+      ctx.drawImage(sp.canvas, x, y, sp.width, sp.height);
+      x += sp.width - 1;
+    }
+
+    ctx.globalAlpha = 0.14;
+    x += 3;
+    const smY = y + 17;
+    for (let i = 0; i < totalStr.length; i++) {
+      const sp = counterDigitSprites.sm.get(totalStr[i]);
+      if (!sp) continue;
+      ctx.drawImage(sp.canvas, x, smY, sp.width, sp.height);
+      x += sp.width - 1;
+    }
+    ctx.globalAlpha = 1;
+  }
   const ADMIN_PASSWORD = "leclerc23";
   let isAdmin = false;
   let isLoadingBuiltinSongs = true;
@@ -744,7 +794,7 @@
       if (song && song.notes.length > 0) {
         state.activeSongTitle = song.name;
         state.totalNotes = song.notes.length;
-        currentSongBadgeEl.textContent = song.name;
+        if (currentSongBadgeEl) currentSongBadgeEl.textContent = song.name;
         return;
       }
       state.activeCustomSongId = null;
@@ -753,13 +803,13 @@
     if (state.mode === "random" && isAdmin) {
       state.activeSongTitle = "Случайная песня";
       state.totalNotes = RANDOM_TOTAL_NOTES;
-      currentSongBadgeEl.textContent = "Случайная песня";
+      if (currentSongBadgeEl) currentSongBadgeEl.textContent = "Случайная песня";
       return;
     }
 
-    state.activeSongTitle = "Piano Tiles";
+    state.activeSongTitle = "";
     state.totalNotes = 0;
-    currentSongBadgeEl.textContent = "Piano Tiles";
+    if (currentSongBadgeEl) currentSongBadgeEl.textContent = "";
   }
 
   function resetGameState({ skipAudioPreload = false } = {}) {
@@ -1464,8 +1514,10 @@
       }
     }
 
-    // 5b. Minimal 3-lives indicator at top-right while playing
+    // 5b. Minimal 3-lives indicator (top-right) & translucent note counter (top-left) while playing
     if (state.phase === "playing") {
+      drawNoteCounter();
+
       const boxSize = 11;
       const gap = 6;
       const totalW = MAX_LIVES * boxSize + (MAX_LIVES - 1) * gap;
