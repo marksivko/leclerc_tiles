@@ -75,6 +75,7 @@
   const HOLD_THRESHOLD_MS = 240;
   const LEAD_IN_SECONDS = 1.45;
   const HIT_WINDOW_MS = 185;
+  const MISTAKE_GRACE_SECONDS = 0.28;
   const HOLD_MIN_RATIO = 0.5;
   const PERFECT_WINDOW_MS = 60;
   const GREAT_WINDOW_MS = 120;
@@ -352,6 +353,7 @@
     resolvedCount: 0,
     lives: MAX_LIVES,
     mistakes: 0,
+    lastMistakeSongTime: -Infinity,
     earnedStars: 0,
     laneFlash: [0, 0, 0, 0],
     keyPressed: [false, false, false, false],
@@ -866,6 +868,7 @@
     state.musicEnded = false;
     state.lives = MAX_LIVES;
     state.mistakes = 0;
+    state.lastMistakeSongTime = -Infinity;
     state.earnedStars = 0;
     state.laneFlash = [0, 0, 0, 0];
     state.keyPressed = [false, false, false, false];
@@ -989,11 +992,11 @@
     }
   }
 
-  function registerMistake(missedNote, wrongLaneIndex, reasonText) {
+  function registerMistake(missedNote, wrongLaneIndex, reasonText, { isEarlyRelease = false } = {}) {
     if (state.phase !== "playing") return;
 
-    state.lives = Math.max(0, state.lives - 1);
-    state.mistakes += 1;
+    const eventTime = missedNote && !isEarlyRelease ? missedNote.startTime : state.songTime;
+    const withinGrace = Math.abs(eventTime - state.lastMistakeSongTime) <= MISTAKE_GRACE_SECONDS;
 
     if (missedNote) {
       missedNote.missed = true;
@@ -1007,14 +1010,23 @@
       }
       state.resolvedCount += 1;
       state.laneBadFlash[missedNote.lane] = 1;
-      addJudgment(missedNote.lane, "Ошибка", "#ef4444");
+      if (!withinGrace) {
+        addJudgment(missedNote.lane, "Ошибка", "#ef4444");
+      }
     } else if (wrongLaneIndex >= 0) {
       state.laneBadFlash[wrongLaneIndex] = 1;
-      addJudgment(wrongLaneIndex, "Ошибка", "#ef4444");
+      if (!withinGrace) {
+        addJudgment(wrongLaneIndex, "Ошибка", "#ef4444");
+      }
     }
 
-    updateHud();
-    playMissSound();
+    if (!withinGrace) {
+      state.lastMistakeSongTime = eventTime;
+      state.lives = Math.max(0, state.lives - 1);
+      state.mistakes += 1;
+      updateHud();
+      playMissSound();
+    }
 
     if (state.lives <= 0) {
       loseGame(missedNote, reasonText, wrongLaneIndex);
@@ -1223,7 +1235,8 @@
       registerMistake(
         held,
         -1,
-        `Длинная нота №${held.id} ${laneHint} отпущена слишком рано (удерживайте минимум 50% длины).`
+        `Длинная нота №${held.id} ${laneHint} отпущена слишком рано (удерживайте минимум 50% длины).`,
+        { isEarlyRelease: true }
       );
       return;
     }
