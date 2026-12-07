@@ -88,6 +88,7 @@
     selectedBeatUid: null,
     lastSelectedKind: "note", // "note" | "beat"
     undoStack: [],
+    clipboardNotes: [],
 
     // Audio file state
     audioElement: new Audio(),
@@ -538,6 +539,12 @@
       if (active) {
         maxEnd = Math.max(maxEnd, active.currentMs + 2500);
       }
+    }
+    if (editorState.previewing) {
+      maxEnd = Math.max(maxEnd, editorState.previewTimeMs + 2500);
+    }
+    if (editorState.bpmRecordPhase === "recording") {
+      maxEnd = Math.max(maxEnd, editorState.bpmRecCurrentMs + 2500);
     }
     return maxEnd;
   }
@@ -1364,6 +1371,15 @@
     }
   }
 
+  function followPlayhead(currentMs) {
+    const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
+    const anchorMs = visibleMs * 0.75;
+    if (currentMs > editorState.scrollMs + anchorMs) {
+      editorState.scrollMs = Math.max(0, currentMs - anchorMs);
+      updateScrollBounds();
+    }
+  }
+
   function tickEditor(nowPerf) {
     const dt = editorState.lastTickPerfMs
       ? Math.min(0.1, Math.max(0, (nowPerf - editorState.lastTickPerfMs) / 1000))
@@ -1384,12 +1400,7 @@
         const currentMs = getCurrentBpmRecordingMs(nowPerf);
         editorState.bpmRecCurrentMs = currentMs;
         sweepOldBpmBeatsUpTo(currentMs);
-
-        const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
-        if (currentMs > editorState.scrollMs + visibleMs * 0.8) {
-          editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.8);
-          updateScrollBounds();
-        }
+        followPlayhead(currentMs);
         updateBpmStatus();
       } else if (editorState.recordPhase === "recording") {
         const currentMs = getCurrentRecordingMs(nowPerf);
@@ -1410,12 +1421,7 @@
           }
         }
         editorState.lastMetronomeScanMs = currentMs;
-
-        const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
-        if (currentMs > editorState.scrollMs + visibleMs * 0.8) {
-          editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.8);
-          updateScrollBounds();
-        }
+        followPlayhead(currentMs);
         updateRecordStatus();
       } else if (editorState.previewing) {
         const currentMs =
@@ -1440,12 +1446,7 @@
           }
         }
         editorState.lastPreviewMetronomeScanMs = currentMs;
-
-        const visibleMs = (TIMELINE_WIDTH / editorState.pxPerSec) * 1000;
-        if (currentMs > editorState.scrollMs + visibleMs * 0.85) {
-          editorState.scrollMs = Math.max(0, currentMs - visibleMs * 0.2);
-          updateScrollBounds();
-        }
+        followPlayhead(currentMs);
 
         let maxEnd = editorState.audioDurationMs;
         for (const n of editorState.notes) {
@@ -1507,22 +1508,37 @@
       return a.startMs - b.startMs;
     });
 
+    const OUTER_GRIP_PX = 4;
+
+    // Pass 1: prioritize note body ("move") so even thin notes are always easy to grab and drag
     for (let i = ordered.length - 1; i >= 0; i--) {
       const note = ordered[i];
       const { noteY, noteH } = laneRect(note.lane);
-      if (canvasY < noteY - 3 || canvasY > noteY + noteH + 3) continue;
+      if (canvasY < noteY - 2 || canvasY > noteY + noteH + 2) continue;
       const x = msToX(note.startMs);
       const w = Math.max(5, (note.durationMs / 1000) * editorState.pxPerSec);
-      if (canvasX >= x - 5 && canvasX <= x + w + 5) {
-        if (canvasX <= x + EDGE_GRIP_PX && w >= 12) {
-          return { note, mode: "resize-left" };
-        }
-        if (canvasX >= x + w - EDGE_GRIP_PX) {
-          return { note, mode: "resize-right" };
-        }
+      const innerGrip = Math.min(3, Math.max(0, Math.floor((w - 6) / 2)));
+      if (canvasX >= x + innerGrip && canvasX <= x + w - innerGrip) {
         return { note, mode: "move" };
       }
     }
+
+    // Pass 2: check left/right edge resize handles (just at/outside the note edges)
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const note = ordered[i];
+      const { noteY, noteH } = laneRect(note.lane);
+      if (canvasY < noteY - 2 || canvasY > noteY + noteH + 2) continue;
+      const x = msToX(note.startMs);
+      const w = Math.max(5, (note.durationMs / 1000) * editorState.pxPerSec);
+      const innerGrip = Math.min(3, Math.max(0, Math.floor((w - 6) / 2)));
+      if (canvasX >= x - OUTER_GRIP_PX && canvasX < x + innerGrip) {
+        return { note, mode: "resize-left" };
+      }
+      if (canvasX > x + w - innerGrip && canvasX <= x + w + OUTER_GRIP_PX) {
+        return { note, mode: "resize-right" };
+      }
+    }
+
     return null;
   }
 
@@ -1844,6 +1860,43 @@
 
   editorCanvas.addEventListener("pointerup", finishCanvasDrag);
   editorCanvas.addEventListener("pointercancel", finishCanvasDrag);
+
+  editorCanvas.addEventListener(
+    "wheel",
+    (event) => {
+      if (!editorState.isOpen) return;
+
+      // Ctrl + Wheel: zoom timeline centered on mouse cursor
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const { x } = getCanvasLocalCoords(event);
+        const clampedX = Math.max(LANE_LABEL_WIDTH, x);
+        const anchorMs = xToMs(clampedX);
+        const factor = event.deltaY < 0 ? 1.18 : 1 / 1.18;
+        const nextPx = Math.max(60, Math.min(480, Math.round(editorState.pxPerSec * factor)));
+        if (nextPx !== editorState.pxPerSec) {
+          editorState.pxPerSec = nextPx;
+          zoomLabelEl.textContent = `${Math.round((editorState.pxPerSec / 160) * 100)}%`;
+          editorState.scrollMs = Math.max(
+            0,
+            anchorMs - ((clampedX - LANE_LABEL_WIDTH) / editorState.pxPerSec) * 1000
+          );
+          updateScrollBounds();
+        }
+        return;
+      }
+
+      // Shift + Wheel (or horizontal touchpad scroll): pan left/right along timeline
+      if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        event.preventDefault();
+        const deltaPx = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        const deltaMs = (deltaPx / editorState.pxPerSec) * 1000 * 1.15;
+        editorState.scrollMs = Math.max(0, editorState.scrollMs + deltaMs);
+        updateScrollBounds();
+      }
+    },
+    { passive: false }
+  );
 
   editorCanvas.addEventListener("dblclick", (event) => {
     if (editorState.recordPhase !== "idle" || editorState.bpmRecordPhase !== "idle") return;
@@ -2373,6 +2426,82 @@
         editorState.selectedNoteUids = new Set(editorState.notes.map((n) => n.uid));
         editorState.lastSelectedKind = "note";
         syncInspector();
+      }
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyC" && !inInput) {
+      if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
+        if (editorState.selectedNoteUids.size > 0) {
+          event.preventDefault();
+          const selected = editorState.notes
+            .filter((n) => editorState.selectedNoteUids.has(n.uid))
+            .sort((a, b) => a.startMs - b.startMs || a.lane - b.lane);
+          const minStart = selected[0].startMs;
+          editorState.clipboardNotes = selected.map((n) => ({
+            relStartMs: n.startMs - minStart,
+            durationMs: n.durationMs,
+            lane: n.lane,
+          }));
+          recordStatusEl.textContent = `Скопировано нот: ${editorState.clipboardNotes.length}`;
+        }
+      }
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyV" && !inInput) {
+      if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
+        if (editorState.clipboardNotes.length > 0) {
+          event.preventDefault();
+          pushUndoSnapshot();
+          const pastedUids = [];
+          for (const item of editorState.clipboardNotes) {
+            const note = {
+              uid: editorState.nextUid++,
+              lane: item.lane,
+              startMs: Math.max(0, Math.round(editorState.cursorMs + item.relStartMs)),
+              durationMs: item.durationMs,
+            };
+            editorState.notes.push(note);
+            pastedUids.push(note.uid);
+          }
+          sortNotes();
+          editorState.selectedNoteUids = new Set(pastedUids);
+          editorState.lastSelectedKind = "note";
+          syncInspector();
+          updateScrollBounds();
+          updateRecordStatus();
+        }
+      }
+      return;
+    }
+
+    if ((event.code === "ArrowUp" || event.code === "ArrowDown") && !inInput) {
+      if (
+        editorState.recordPhase === "idle" &&
+        editorState.bpmRecordPhase === "idle" &&
+        editorState.selectedNoteUids.size > 0
+      ) {
+        event.preventDefault();
+        const step = event.code === "ArrowUp" ? 1 : -1; // Up = toward J (3), Down = toward F (0)
+        const selected = editorState.notes.filter((n) => editorState.selectedNoteUids.has(n.uid));
+        if (selected.length > 0) {
+          let minLane = LANE_COUNT - 1;
+          let maxLane = 0;
+          for (const n of selected) {
+            minLane = Math.min(minLane, n.lane);
+            maxLane = Math.max(maxLane, n.lane);
+          }
+          const delta = Math.max(-minLane, Math.min(LANE_COUNT - 1 - maxLane, step));
+          if (delta !== 0) {
+            pushUndoSnapshot();
+            for (const n of selected) {
+              n.lane += delta;
+            }
+            sortNotes();
+            syncInspector();
+          }
+        }
       }
       return;
     }
