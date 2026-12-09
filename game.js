@@ -319,9 +319,115 @@
     }
     ctx.globalAlpha = 1;
   }
-  const ADMIN_PASSWORD = "leclerc23";
+  const ADMIN_PASS_SALT = "pt_adm_s7k9q2:";
+  const ADMIN_PASS_SHA256 = "f2b8213f3edcbedec48c6c4e7ad1e62faced928c5409fa2ebe09a8d69a95d89b";
+  const VOLUME_STORAGE_KEY = "piano_tiles_volume_v1";
   let isAdmin = false;
   let isLoadingBuiltinSongs = true;
+
+  function loadMasterVolume() {
+    try {
+      const raw = localStorage.getItem(VOLUME_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          return Math.max(0, Math.min(1, parsed));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 1;
+  }
+
+  function saveMasterVolume(vol) {
+    try {
+      localStorage.setItem(VOLUME_STORAGE_KEY, String(vol));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function sha256FallbackHex(ascii) {
+    const rightRotate = (v, a) => (v >>> a) | (v << (32 - a));
+    const maxWord = Math.pow(2, 32);
+    const words = [];
+    const utf8 = unescape(encodeURIComponent(ascii));
+    const asciiBitLength = utf8.length * 8;
+    const hash = [];
+    const k = [];
+    let primeCounter = 0;
+    const isComposite = {};
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+    let msg = utf8 + "\x80";
+    while ((msg.length % 64) - 56) msg += "\x00";
+    for (let i = 0; i < msg.length; i++) {
+      const j = msg.charCodeAt(i);
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+    for (let j = 0; j < words.length; ) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash.slice(0);
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const a = hash[0];
+        const e = hash[4];
+        const temp1 =
+          hash[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & hash[5]) ^ (~e & hash[6])) +
+          k[i] +
+          (w[i] =
+            i < 16
+              ? w[i]
+              : (w[i - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[i - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        const temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash.unshift((temp1 + temp2) | 0);
+        hash[4] = (hash[4] + temp1) | 0;
+        hash.pop();
+      }
+      for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+    let result = "";
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? "0" : "") + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  async function hashAdminInput(rawPassword) {
+    const payload = ADMIN_PASS_SALT + rawPassword;
+    if (window.crypto && window.crypto.subtle && typeof TextEncoder !== "undefined") {
+      try {
+        const data = new TextEncoder().encode(payload);
+        const digest = await window.crypto.subtle.digest("SHA-256", data);
+        return Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+      } catch {
+        // fallback below
+      }
+    }
+    return sha256FallbackHex(payload);
+  }
 
   const songsMenuBtn = document.getElementById("songs-menu-btn");
   const openEditorBtn = document.getElementById("open-editor-btn");
@@ -338,6 +444,7 @@
   const modalSongsBtn = document.getElementById("modal-songs-btn");
 
   const songsOverlayEl = document.getElementById("songs-overlay");
+  const songsHeaderRowEl = document.getElementById("songs-header-row");
   const songsMenuSubtextEl = document.getElementById("songs-menu-subtext");
   const closeSongsBtn = document.getElementById("close-songs-btn");
   const songsListEl = document.getElementById("songs-list");
@@ -349,6 +456,8 @@
 
   const settingsOverlayEl = document.getElementById("settings-overlay");
   const closeSettingsBtn = document.getElementById("close-settings-btn");
+  const volumeSliderEl = document.getElementById("volume-slider");
+  const volumeValueEl = document.getElementById("volume-value");
   const keybindSlotsEl = document.getElementById("keybind-slots");
   const keybindStatusEl = document.getElementById("keybind-status");
   const resetKeysBtn = document.getElementById("reset-keys-btn");
@@ -363,10 +472,32 @@
 
   // Audio state
   let audioCtx = null;
-  let soundEnabled = true;
+  let masterVolume = loadMasterVolume();
+  let soundEnabled = masterVolume > 0;
   const gameAudio = new Audio();
   gameAudio.preload = "auto";
   gameAudio.playsInline = true;
+  gameAudio.volume = masterVolume;
+
+  function setMasterVolume(vol) {
+    masterVolume = Math.max(0, Math.min(1, Number(vol) || 0));
+    soundEnabled = masterVolume > 0;
+    saveMasterVolume(masterVolume);
+    if (volumeSliderEl) volumeSliderEl.value = String(Math.round(masterVolume * 100));
+    if (volumeValueEl) volumeValueEl.textContent = `${Math.round(masterVolume * 100)}%`;
+
+    gameAudio.volume = masterVolume;
+    gameAudio.muted = !soundEnabled;
+    if (state.musicGain && audioCtx) {
+      state.musicGain.gain.setValueAtTime(masterVolume, audioCtx.currentTime);
+    }
+    if (window.PianoEditor && window.PianoEditor.setSoundEnabled) {
+      window.PianoEditor.setSoundEnabled(soundEnabled);
+    }
+    if (!soundEnabled) {
+      stopAllHeldVoices();
+    }
+  }
 
   // Tiny silent WAV (0.1s 8kHz mono PCM) to force iOS AVAudioSession into Playback mode
   // so Web Audio API plays even when the iPhone hardware Silent/Ringer switch is ON.
@@ -533,11 +664,11 @@
     subOsc.frequency.setValueAtTime(freqHz * 2, now);
 
     const subGain = ac.createGain();
-    subGain.gain.setValueAtTime(0.08, now);
+    subGain.gain.setValueAtTime(0.08 * masterVolume, now);
     subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.24, now + 0.012);
+    gain.gain.linearRampToValueAtTime(Math.max(0.001, 0.24 * masterVolume), now + 0.012);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
 
     osc.connect(gain);
@@ -566,10 +697,10 @@
 
     subOsc.type = "sine";
     subOsc.frequency.setValueAtTime(freqHz * 2, now);
-    subGain.gain.setValueAtTime(0.06, now);
+    subGain.gain.setValueAtTime(0.06 * masterVolume, now);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.2, now + 0.015);
+    gain.gain.linearRampToValueAtTime(Math.max(0.001, 0.2 * masterVolume), now + 0.015);
 
     osc.connect(gain);
     subOsc.connect(subGain);
@@ -730,7 +861,7 @@
     osc.frequency.setValueAtTime(160, now);
     osc.frequency.linearRampToValueAtTime(95, now + 0.28);
 
-    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.setValueAtTime(Math.max(0.001, 0.16 * masterVolume), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
 
     osc.connect(gain);
@@ -1062,7 +1193,7 @@
         const source = ac.createBufferSource();
         source.buffer = state.decodedAudioBuffer;
         const gain = ac.createGain();
-        gain.gain.setValueAtTime(soundEnabled ? 1 : 0, ac.currentTime);
+        gain.gain.setValueAtTime(masterVolume, ac.currentTime);
         source.connect(gain);
         gain.connect(ac.destination);
 
@@ -1382,6 +1513,7 @@
       state.songTime += dt;
       if (state.songTime >= LEAD_IN_SECONDS && !state.gameAudioStarted) {
         state.gameAudioStarted = true;
+        gameAudio.volume = masterVolume;
         gameAudio.muted = !soundEnabled;
         gameAudio.currentTime = startOffsetSec + Math.max(0, state.songTime - LEAD_IN_SECONDS);
         gameAudio.play().catch(() => {});
@@ -1717,9 +1849,15 @@
     }
   }
 
-  function tryAdminLogin() {
+  async function tryAdminLogin() {
     const entered = (adminPasswordInput.value || "").trim();
-    if (entered === ADMIN_PASSWORD) {
+    if (!entered) {
+      adminStatusEl.textContent = "Введите пароль.";
+      adminStatusEl.classList.remove("hidden");
+      return;
+    }
+    const digest = await hashAdminInput(entered);
+    if (digest === ADMIN_PASS_SHA256) {
       isAdmin = true;
       adminPasswordInput.value = "";
       adminStatusEl.textContent = "Доступны редактор, импорт/экспорт и случайная песня.";
@@ -1737,7 +1875,9 @@
     songsListEl.innerHTML = "";
 
     const canClose = state.phase === "won" || state.phase === "lost";
-    closeSongsBtn.classList.toggle("hidden", !canClose);
+    if (songsHeaderRowEl) {
+      songsHeaderRowEl.classList.toggle("hidden", !canClose);
+    }
 
     // Built-in Random 50-note song row (Admin Mode only for testing)
     if (isAdmin) {
@@ -2100,7 +2240,7 @@
     }
 
     if (!songsOverlayEl.classList.contains("hidden")) {
-      if (event.code === "Escape" && !closeSongsBtn.classList.contains("hidden")) {
+      if (event.code === "Escape" && songsHeaderRowEl && !songsHeaderRowEl.classList.contains("hidden")) {
         closeSongsMenu();
       }
       return;
@@ -2211,6 +2351,12 @@
     closeSettingsMenu({ reopenSongsIfIdle: true });
   });
 
+  if (volumeSliderEl) {
+    volumeSliderEl.addEventListener("input", () => {
+      setMasterVolume((Number(volumeSliderEl.value) || 0) / 100);
+    });
+  }
+
   adminLoginBtn.addEventListener("click", () => {
     tryAdminLogin();
   });
@@ -2315,6 +2461,7 @@
 
   // Initial render: always start in User Mode showing the Song Menu directly
   initTelegramWebApp();
+  setMasterVolume(masterVolume);
   state.mode = "custom";
   state.activeCustomSongId = null;
   updateCanvasLayout();

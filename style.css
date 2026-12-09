@@ -62,7 +62,8 @@ body.is-playing .canvas-container {
 
 /* Touch / mobile devices: hide keyboard-only UI */
 body.is-touch #keys-menu-btn,
-body.is-touch #modal-key-hints {
+body.is-touch #modal-key-hints,
+body.is-touch .desktop-only {
   display: none !important;
 }
 
@@ -226,6 +227,29 @@ body.is-telegram .overlay {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
+}
+
+.settings-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.volume-value {
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+.volume-slider {
+  width: 100%;
+  accent-color: #ffffff;
+  cursor: pointer;
+}
+
+.modal-header-end {
+  justify-content: flex-end;
 }
 
 .admin-login-row,
