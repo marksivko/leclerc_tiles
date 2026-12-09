@@ -86,7 +86,7 @@
     height: 680,
     hitLineY: 560,
     tapTileHeight: 96,
-    holdHeadHeight: 48,
+    holdHeadHeight: 96,
     fallSpeed: 420,
     isTouch: false,
   };
@@ -118,7 +118,7 @@
 
     const hitLineY = isTouch ? Math.round(cssH * 0.84) : Math.round(cssH * (560 / 680));
     const tapTileHeight = Math.max(64, Math.round(cssH * (96 / 680)));
-    const holdHeadHeight = Math.max(36, Math.round(cssH * (48 / 680)));
+    const holdHeadHeight = tapTileHeight;
     const fallSpeed = hitLineY / FALL_TIME_SECONDS;
 
     layout = {
