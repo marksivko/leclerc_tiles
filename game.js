@@ -340,6 +340,7 @@
     songStartCtxTime: 0,
     audioDurationSec: 0,
     audioEndSongTime: 0,
+    startFromMs: 0,
     musicEnded: false,
     allNotesCleared: false,
     sessionToken: 0,
@@ -731,15 +732,22 @@
    * Uses pre-recorded 4-lane assignments when laneMode is "fixed" (default),
    * or assigns random available lanes when laneMode is "random" or a legacy note has no lane.
    */
-  function buildNotesFromCustomSong(customSong) {
+  function buildNotesFromCustomSong(customSong, startOffsetSec = 0) {
     const sorted = window.PianoSongs.normalizeNotes(customSong.notes || []);
     const useFixedLanes = customSong.laneMode !== "random";
     const laneBusyUntil = [0, 0, 0, 0];
     let prevLane = -1;
     let sameLaneStreak = 0;
 
-    return sorted.map((raw, index) => {
-      const startTime = LEAD_IN_SECONDS + raw.startMs / 1000;
+    const result = [];
+    for (let index = 0; index < sorted.length; index++) {
+      const raw = sorted[index];
+      const rawStartSec = raw.startMs / 1000;
+      if (startOffsetSec > 0 && rawStartSec < startOffsetSec - 0.02) {
+        continue;
+      }
+
+      const startTime = LEAD_IN_SECONDS + Math.max(0, rawStartSec - startOffsetSec);
       const duration = raw.durationMs / 1000;
       const endTime = startTime + duration;
       const isHold = raw.durationMs > HOLD_THRESHOLD_MS;
@@ -774,8 +782,8 @@
 
       const freq = PIANO_SCALE_HZ[lane % PIANO_SCALE_HZ.length];
 
-      return {
-        id: index + 1,
+      result.push({
+        id: result.length + 1,
         lane,
         startTime,
         duration,
@@ -786,8 +794,9 @@
         holding: false,
         missed: false,
         voice: null,
-      };
-    });
+      });
+    }
+    return result;
   }
 
   function syncCurrentSongHeader() {
@@ -822,19 +831,22 @@
 
     if (state.mode === "custom" && state.activeCustomSongId) {
       const customSong = window.PianoSongs.getCustomSongById(state.activeCustomSongId);
-      state.notes = customSong ? buildNotesFromCustomSong(customSong) : generateRandomSong(RANDOM_TOTAL_NOTES);
+      const startOffsetSec = Math.max(0, state.startFromMs || 0) / 1000;
+      state.notes = customSong
+        ? buildNotesFromCustomSong(customSong, startOffsetSec)
+        : generateRandomSong(RANDOM_TOTAL_NOTES);
       state.bpmBeatTimes =
         customSong && Array.isArray(customSong.bpmBeats)
-          ? window.PianoSongs.normalizeBpmBeats(customSong.bpmBeats).map(
-              (ms) => LEAD_IN_SECONDS + ms / 1000
-            )
+          ? window.PianoSongs.normalizeBpmBeats(customSong.bpmBeats)
+              .filter((ms) => ms / 1000 >= startOffsetSec - 0.02)
+              .map((ms) => LEAD_IN_SECONDS + Math.max(0, ms / 1000 - startOffsetSec))
           : [];
       state.hasCustomAudio = Boolean(customSong && customSong.hasAudio);
       state.audioDurationSec =
         customSong && customSong.audioDurationMs > 0 ? customSong.audioDurationMs / 1000 : 0;
       state.audioEndSongTime =
         state.hasCustomAudio && state.audioDurationSec > 0
-          ? LEAD_IN_SECONDS + state.audioDurationSec
+          ? LEAD_IN_SECONDS + Math.max(0, state.audioDurationSec - startOffsetSec)
           : 0;
       if (state.hasCustomAudio) {
         if (!skipAudioPreload) {
@@ -915,12 +927,16 @@
     overlayEl.classList.add("hidden");
   }
 
-  async function startGame() {
+  async function startGame({ startFromMs } = {}) {
     closeSongsMenu();
     closeSettingsMenu();
     if (document.activeElement && document.activeElement.blur) {
       document.activeElement.blur();
     }
+    if (typeof startFromMs === "number" && Number.isFinite(startFromMs)) {
+      state.startFromMs = Math.max(0, Math.round(startFromMs));
+    }
+    const startOffsetSec = Math.max(0, state.startFromMs || 0) / 1000;
     const ac = ensureAudioContext(true);
     resetGameState({ skipAudioPreload: true });
     unlockIosAudioGesture(ac);
@@ -930,8 +946,11 @@
       setPlayingUi(false);
       showOverlay({
         title: "Нет нот",
-        desc: "В этой песне пока нет нот. Добавьте их в редакторе ритма.",
-        buttonText: "Начать (Space)",
+        desc:
+          startOffsetSec > 0
+            ? "После позиции курсора нет нот. Поставьте курсор раньше в редакторе."
+            : "В этой песне пока нет нот. Добавьте их в редакторе ритма.",
+        buttonText: "Начать",
         showSummary: false,
       });
       return;
@@ -956,6 +975,8 @@
           await ac.resume().catch(() => {});
           if (token !== state.sessionToken) return;
         }
+        const bufDur = state.decodedAudioBuffer.duration || state.audioDurationSec;
+        const clampedOffset = Math.min(startOffsetSec, Math.max(0, bufDur - 0.05));
         const source = ac.createBufferSource();
         source.buffer = state.decodedAudioBuffer;
         const gain = ac.createGain();
@@ -969,14 +990,18 @@
             state.musicEnded = true;
           }
         };
-        source.start(startCtxTime + LEAD_IN_SECONDS);
+        if (startOffsetSec < bufDur) {
+          source.start(startCtxTime + LEAD_IN_SECONDS, clampedOffset);
+        } else {
+          state.musicEnded = true;
+        }
         state.musicSource = source;
         state.musicGain = gain;
         state.songStartCtxTime = startCtxTime;
-        state.audioDurationSec = state.decodedAudioBuffer.duration || state.audioDurationSec;
+        state.audioDurationSec = bufDur;
         state.audioEndSongTime =
-          state.audioDurationSec > 0 ? LEAD_IN_SECONDS + state.audioDurationSec : state.audioEndSongTime;
-        state.musicEnded = false;
+          bufDur > 0 ? LEAD_IN_SECONDS + Math.max(0, bufDur - startOffsetSec) : state.audioEndSongTime;
+        state.musicEnded = startOffsetSec >= bufDur;
         state.useWebAudioMusic = true;
       } else if (state.gameAudioUrl) {
         unlockGameAudio();
@@ -1100,9 +1125,11 @@
     state.phase = "won";
     state.earnedStars = Math.max(1, Math.min(3, state.lives));
 
-    const songKey =
-      state.mode === "custom" && state.activeCustomSongId ? state.activeCustomSongId : "random";
-    window.PianoSongs.recordSongStars(songKey, state.earnedStars);
+    if (state.startFromMs === 0) {
+      const songKey =
+        state.mode === "custom" && state.activeCustomSongId ? state.activeCustomSongId : "random";
+      window.PianoSongs.recordSongStars(songKey, state.earnedStars);
+    }
 
     setPlayingUi(false);
     updateHud();
@@ -1267,14 +1294,15 @@
       state.songTime = Math.max(0, audioCtx.currentTime - state.songStartCtxTime);
     } else if (state.hasCustomAudio && state.gameAudioUrl) {
       // Smooth fallback if Web Audio decoding was unavailable (never stalls on coarse currentTime)
+      const startOffsetSec = Math.max(0, state.startFromMs || 0) / 1000;
       state.songTime += dt;
       if (state.songTime >= LEAD_IN_SECONDS && !state.gameAudioStarted) {
         state.gameAudioStarted = true;
         gameAudio.muted = !soundEnabled;
-        gameAudio.currentTime = Math.max(0, state.songTime - LEAD_IN_SECONDS);
+        gameAudio.currentTime = startOffsetSec + Math.max(0, state.songTime - LEAD_IN_SECONDS);
         gameAudio.play().catch(() => {});
       } else if (state.gameAudioStarted && !gameAudio.paused && !gameAudio.ended && gameAudio.currentTime > 0) {
-        const audioSongTime = LEAD_IN_SECONDS + gameAudio.currentTime;
+        const audioSongTime = LEAD_IN_SECONDS + Math.max(0, gameAudio.currentTime - startOffsetSec);
         const drift = audioSongTime - state.songTime;
         if (Math.abs(drift) > 0.08) {
           state.songTime += drift * 0.1;
@@ -1649,7 +1677,7 @@
         playRandomBtn.addEventListener("click", () => {
           state.mode = "random";
           state.activeCustomSongId = null;
-          startGame();
+          startGame({ startFromMs: 0 });
         });
       }
       songsListEl.appendChild(randomRow);
@@ -1768,7 +1796,7 @@
   function selectCustomSongAndPlay(songId) {
     state.mode = "custom";
     state.activeCustomSongId = songId;
-    startGame();
+    startGame({ startFromMs: 0 });
   }
 
   function syncKeybindDisplays() {
@@ -1885,7 +1913,13 @@
         state.mode = "custom";
         state.activeCustomSongId = savedSong.id;
         closeEditorView(false);
-        startGame();
+        startGame({ startFromMs: 0 });
+      },
+      onPlayFromCursor: (savedSong, cursorMs) => {
+        state.mode = "custom";
+        state.activeCustomSongId = savedSong.id;
+        closeEditorView(false);
+        startGame({ startFromMs: cursorMs });
       },
       onBack: () => {
         closeEditorView(true);

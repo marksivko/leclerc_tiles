@@ -51,6 +51,7 @@
   // Timeline & snap DOM
   const previewMetronomeCb = document.getElementById("preview-metronome-cb");
   const previewToggleBtn = document.getElementById("preview-toggle-btn");
+  const playFromCursorBtn = document.getElementById("play-from-cursor-btn");
   const undoBtn = document.getElementById("undo-btn");
   const snapSelect = document.getElementById("snap-select");
   const quantizeNotesBtn = document.getElementById("quantize-notes-btn");
@@ -123,6 +124,7 @@
     callbacks: {
       onSave: null,
       onSaveAndPlay: null,
+      onPlayFromCursor: null,
       onBack: null,
       isSoundEnabled: () => true,
       getLaneKeys: () => DEFAULT_LANE_KEYS,
@@ -1673,9 +1675,80 @@
         return;
       }
 
-      const prevSelectedUids = new Set(editorState.selectedNoteUids);
       const isAlreadyInMultiSelection =
         editorState.selectedNoteUids.has(hitNote.note.uid) && editorState.selectedNoteUids.size > 1;
+
+      // Shift + Left-Click-Drag on a note: duplicate note (or selected group) and drag the copy freely
+      if (event.shiftKey && hitNote.mode === "move") {
+        const preSnapshot = captureSnapshot();
+        editorState.lastSelectedKind = "note";
+        editorCanvas.setPointerCapture(event.pointerId);
+
+        if (isAlreadyInMultiSelection) {
+          const origItems = [];
+          const copyUids = [];
+          let minOrigStartMs = Infinity;
+          let minOrigLane = LANE_COUNT - 1;
+          let maxOrigLane = 0;
+          const sources = editorState.notes.filter((n) => editorState.selectedNoteUids.has(n.uid));
+          for (const src of sources) {
+            const copy = {
+              uid: editorState.nextUid++,
+              lane: src.lane,
+              startMs: src.startMs,
+              durationMs: src.durationMs,
+            };
+            editorState.notes.push(copy);
+            copyUids.push(copy.uid);
+            origItems.push({ uid: copy.uid, origStartMs: copy.startMs, origLane: copy.lane });
+            minOrigStartMs = Math.min(minOrigStartMs, copy.startMs);
+            minOrigLane = Math.min(minOrigLane, copy.lane);
+            maxOrigLane = Math.max(maxOrigLane, copy.lane);
+          }
+          editorState.selectedNoteUids = new Set(copyUids);
+          syncInspector();
+          updateRecordStatus();
+          editorState.drag = {
+            type: "move-group",
+            primaryOrigStartMs: hitNote.note.startMs,
+            primaryOrigLane: hitNote.note.lane,
+            minOrigStartMs,
+            minOrigLane,
+            maxOrigLane,
+            origItems,
+            startClientX: event.clientX,
+            preSnapshot,
+            changed: false,
+            isDuplicateDrag: true,
+            duplicateUids: copyUids,
+          };
+          return;
+        }
+
+        const copy = {
+          uid: editorState.nextUid++,
+          lane: hitNote.note.lane,
+          startMs: hitNote.note.startMs,
+          durationMs: hitNote.note.durationMs,
+        };
+        editorState.notes.push(copy);
+        setSingleSelectedNote(copy.uid);
+        syncInspector();
+        updateRecordStatus();
+        editorState.drag = {
+          type: "move",
+          uid: copy.uid,
+          startClientX: event.clientX,
+          origStartMs: copy.startMs,
+          origDurationMs: copy.durationMs,
+          origLane: copy.lane,
+          preSnapshot,
+          changed: false,
+          isDuplicateDrag: true,
+          duplicateUids: [copy.uid],
+        };
+        return;
+      }
 
       if (isAlreadyInMultiSelection && hitNote.mode === "move") {
         editorState.lastSelectedKind = "note";
@@ -1704,8 +1777,7 @@
           startClientX: event.clientX,
           preSnapshot: captureSnapshot(),
           changed: false,
-          shiftToggleUid: event.shiftKey ? hitNote.note.uid : undefined,
-          prevSelectedUids,
+          isDuplicateDrag: false,
         };
         return;
       }
@@ -1723,8 +1795,7 @@
         origLane: hitNote.note.lane,
         preSnapshot: captureSnapshot(),
         changed: false,
-        shiftToggleUid: event.shiftKey ? hitNote.note.uid : undefined,
-        prevSelectedUids,
+        isDuplicateDrag: false,
       };
       return;
     }
@@ -1874,7 +1945,8 @@
 
       if (editorState.drag.type === "move-group") {
         let deltaMs = 0;
-        if (!event.shiftKey) {
+        const lockHorizontal = event.shiftKey && !editorState.drag.isDuplicateDrag;
+        if (!lockHorizontal) {
           const snappedPrimary = snapValue(editorState.drag.primaryOrigStartMs + dMs);
           deltaMs = snappedPrimary - editorState.drag.primaryOrigStartMs;
           if (editorState.drag.minOrigStartMs + deltaMs < 0) {
@@ -1914,7 +1986,8 @@
       const prevLane = note.lane;
 
       if (editorState.drag.type === "move") {
-        note.startMs = event.shiftKey
+        const lockHorizontal = event.shiftKey && !editorState.drag.isDuplicateDrag;
+        note.startMs = lockHorizontal
           ? editorState.drag.origStartMs
           : Math.max(0, snapValue(editorState.drag.origStartMs + dMs));
         note.lane = yToLane(localY);
@@ -1985,15 +2058,13 @@
         return;
       }
 
-      if (!drag.changed && drag.shiftToggleUid !== undefined && drag.prevSelectedUids) {
-        const nextSel = new Set(drag.prevSelectedUids);
-        if (nextSel.has(drag.shiftToggleUid)) {
-          nextSel.delete(drag.shiftToggleUid);
-        } else {
-          nextSel.add(drag.shiftToggleUid);
+      if (drag.isDuplicateDrag && !drag.changed && Array.isArray(drag.duplicateUids)) {
+        const dupSet = new Set(drag.duplicateUids);
+        editorState.notes = editorState.notes.filter((n) => !dupSet.has(n.uid));
+        if (drag.preSnapshot) {
+          editorState.selectedNoteUids = new Set(drag.preSnapshot.selectedNoteUids || []);
         }
-        editorState.selectedNoteUids = nextSel;
-        editorState.lastSelectedKind = "note";
+        updateRecordStatus();
         syncInspector();
         return;
       }
@@ -2386,6 +2457,34 @@
     }
   });
 
+  if (playFromCursorBtn) {
+    playFromCursorBtn.addEventListener("click", async () => {
+      stopRecording();
+      stopBpmRecording();
+      stopPreview();
+      if (editorState.notes.length === 0) {
+        recordStatusEl.textContent = "Добавьте хотя бы 1 ноту перед запуском";
+        return;
+      }
+      const startMs = editorState.cursorMs;
+      playFromCursorBtn.disabled = true;
+      saveBtn.disabled = true;
+      savePlayBtn.disabled = true;
+      try {
+        const saved = await saveCurrentSong();
+        if (editorState.callbacks.onPlayFromCursor) {
+          editorState.callbacks.onPlayFromCursor(saved, startMs);
+        }
+      } catch (err) {
+        recordStatusEl.textContent = `Ошибка запуска: ${(err && err.message) || "не удалось сохранить"}`;
+      } finally {
+        playFromCursorBtn.disabled = false;
+        saveBtn.disabled = false;
+        savePlayBtn.disabled = false;
+      }
+    });
+  }
+
   backBtn.addEventListener("click", () => {
     stopRecording();
     stopBpmRecording();
@@ -2437,6 +2536,39 @@
     if ((event.ctrlKey || event.metaKey) && event.code === "KeyZ" && !event.shiftKey && !inInput) {
       event.preventDefault();
       performUndo();
+      return;
+    }
+
+    if (
+      (event.shiftKey || event.altKey) &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.code === "KeyA" &&
+      !inInput
+    ) {
+      if (editorState.recordPhase === "idle" && editorState.bpmRecordPhase === "idle") {
+        if (editorState.selectedNoteUids.size >= 2) {
+          event.preventDefault();
+          const selected = editorState.notes.filter((n) => editorState.selectedNoteUids.has(n.uid));
+          if (selected.length >= 2) {
+            let minStart = Infinity;
+            let maxStart = -Infinity;
+            for (const n of selected) {
+              if (n.startMs < minStart) minStart = n.startMs;
+              if (n.startMs > maxStart) maxStart = n.startMs;
+            }
+            const midStart = Math.round((minStart + maxStart) / 2);
+            pushUndoSnapshot();
+            for (const n of selected) {
+              n.startMs = midStart;
+            }
+            sortNotes();
+            syncInspector();
+            updateScrollBounds();
+            recordStatusEl.textContent = `Выровнено нот: ${selected.length} (${(midStart / 1000).toFixed(2)} с)`;
+          }
+        }
+      }
       return;
     }
 

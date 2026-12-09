@@ -7,10 +7,10 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>Piano Tiles — Прототип</title>
-  <link rel="stylesheet" href="style.css?v=20261207-11" />
+  <link rel="stylesheet" href="style.css?v=20261209-1" />
   <script>
     (function () {
-      var APP_VERSION = "20261207-11";
+      var APP_VERSION = "20261209-1";
       function checkAppUpdate() {
         if (document.body && document.body.classList.contains("is-playing")) return;
         fetch("version.json?t=" + Date.now(), { cache: "no-store" })
@@ -199,7 +199,7 @@
           <div>
             <h3>Таймлайн нот (4 дорожки)</h3>
             <p class="editor-hint">
-              <strong>Shift</strong> — только вертикаль · <strong>↑/↓</strong> — дорожка · <strong>Ctrl+C/V</strong> — копир./встав. · <strong>Del</strong> — удалить · <strong>Ctrl+Z</strong> — отмена · <strong>Ctrl+колесо</strong> — масштаб · <strong>Shift+колесо</strong> — прокрутка · <strong>Space</strong> — пауза/пуск · двойной клик — добавить ноту
+              <strong>Shift+клик+тянуть</strong> — дублировать ноту · <strong>Shift при перетаскивании</strong> — только вертикаль · <strong>Shift+A</strong> — выровнять выделенные по центру · <strong>↑/↓</strong> — дорожка · <strong>Ctrl+C/V</strong> — копир./встав. · <strong>Del</strong> — удалить · <strong>Ctrl+Z</strong> — отмена · <strong>Ctrl/Shift+колесо</strong> — масштаб/прокрутка · <strong>Space</strong> — пауза/пуск
             </p>
           </div>
           <div class="editor-status-group">
@@ -220,6 +220,9 @@
           </button>
           <button id="preview-toggle-btn" class="btn btn-secondary btn-compact" type="button">
             Прослушать (Space)
+          </button>
+          <button id="play-from-cursor-btn" class="btn btn-secondary btn-compact" type="button">
+            Играть с курсора
           </button>
           <label class="checkbox-label">
             <input type="checkbox" id="preview-metronome-cb" checked />
@@ -278,8 +281,8 @@
     </section>
   </div>
 
-  <script src="songs.js?v=20261207-11"></script>
-  <script src="editor.js?v=20261207-11"></script>
-  <script src="game.js?v=20261207-11"></script>
+  <script src="songs.js?v=20261209-1"></script>
+  <script src="editor.js?v=20261209-1"></script>
+  <script src="game.js?v=20261209-1"></script>
 </body>
 </html>
