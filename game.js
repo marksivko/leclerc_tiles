@@ -91,7 +91,87 @@
     isTouch: false,
   };
 
+  const tgWebApp = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+  const isTelegramApp = Boolean(
+    tgWebApp && (tgWebApp.initData || (tgWebApp.platform && tgWebApp.platform !== "unknown"))
+  );
+
+  function triggerTgHaptic(kind) {
+    if (!isTelegramApp || !tgWebApp || !tgWebApp.HapticFeedback) return;
+    try {
+      if (kind === "error" || kind === "success") {
+        tgWebApp.HapticFeedback.notificationOccurred(kind);
+      } else {
+        tgWebApp.HapticFeedback.impactOccurred("light");
+      }
+    } catch {
+      // ignore haptic errors on unsupported platforms
+    }
+  }
+
+  function syncTelegramBackButton() {
+    if (!isTelegramApp || !tgWebApp || !tgWebApp.BackButton) return;
+    try {
+      const onMainSongsMenu =
+        !songsOverlayEl.classList.contains("hidden") &&
+        settingsOverlayEl.classList.contains("hidden") &&
+        !window.PianoEditor.isOpen();
+      if (onMainSongsMenu) {
+        tgWebApp.BackButton.hide();
+      } else {
+        tgWebApp.BackButton.show();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function initTelegramWebApp() {
+    if (!isTelegramApp || !tgWebApp) return;
+    document.body.classList.add("is-telegram");
+    try {
+      tgWebApp.ready();
+      tgWebApp.expand();
+      if (typeof tgWebApp.disableVerticalSwipes === "function") {
+        tgWebApp.disableVerticalSwipes();
+      }
+      if (typeof tgWebApp.setHeaderColor === "function") {
+        tgWebApp.setHeaderColor("#000000");
+      }
+      if (typeof tgWebApp.setBackgroundColor === "function") {
+        tgWebApp.setBackgroundColor("#000000");
+      }
+      if (typeof tgWebApp.setBottomBarColor === "function") {
+        tgWebApp.setBottomBarColor("#000000");
+      }
+      if (typeof tgWebApp.onEvent === "function") {
+        tgWebApp.onEvent("viewportChanged", () => {
+          if (!window.PianoEditor.isOpen()) {
+            updateCanvasLayout();
+          }
+        });
+      }
+      if (tgWebApp.BackButton && typeof tgWebApp.BackButton.onClick === "function") {
+        tgWebApp.BackButton.onClick(() => {
+          if (window.PianoEditor.isOpen()) {
+            closeEditorView(true);
+          } else if (!settingsOverlayEl.classList.contains("hidden")) {
+            closeSettingsMenu({ reopenSongsIfIdle: true });
+          } else if (state.phase === "playing" || !overlayEl.classList.contains("hidden")) {
+            hideOverlay();
+            openSongsMenu();
+          }
+        });
+      }
+    } catch {
+      // ignore unsupported Telegram WebApp methods
+    }
+  }
+
   function detectTouchMode() {
+    if (isTelegramApp && tgWebApp && (tgWebApp.platform === "ios" || tgWebApp.platform === "android")) {
+      return true;
+    }
     if (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) {
       return true;
     }
@@ -920,11 +1000,13 @@
     }
 
     overlayEl.classList.remove("hidden");
+    syncTelegramBackButton();
   }
 
   function hideOverlay() {
     overlayEl.classList.remove("overlay-lost");
     overlayEl.classList.add("hidden");
+    syncTelegramBackButton();
   }
 
   async function startGame({ startFromMs } = {}) {
@@ -1051,6 +1133,7 @@
       state.mistakes += 1;
       updateHud();
       playMissSound();
+      triggerTgHaptic("error");
     }
 
     if (state.lives <= 0) {
@@ -1133,6 +1216,7 @@
 
     setPlayingUi(false);
     updateHud();
+    triggerTgHaptic("success");
     showOverlay({
       title: window.PianoSongs.formatStarsText(state.earnedStars),
       isCross: false,
@@ -1843,6 +1927,7 @@
     renderKeybindSlots();
     applyAdminUi();
     settingsOverlayEl.classList.remove("hidden");
+    syncTelegramBackButton();
   }
 
   function closeSettingsMenu({ reopenSongsIfIdle = false } = {}) {
@@ -1857,6 +1942,7 @@
     ) {
       openSongsMenu();
     }
+    syncTelegramBackButton();
   }
 
   function openSongsMenu() {
@@ -1876,10 +1962,12 @@
     songsMenuSubtextEl.classList.add("hidden");
     renderSongsMenu();
     songsOverlayEl.classList.remove("hidden");
+    syncTelegramBackButton();
   }
 
   function closeSongsMenu() {
     songsOverlayEl.classList.add("hidden");
+    syncTelegramBackButton();
   }
 
   // View switching: Game <-> Rhythm Editor (Admin Mode only)
@@ -2226,6 +2314,7 @@
   });
 
   // Initial render: always start in User Mode showing the Song Menu directly
+  initTelegramWebApp();
   state.mode = "custom";
   state.activeCustomSongId = null;
   updateCanvasLayout();
@@ -2233,6 +2322,7 @@
   resetGameState();
   hideOverlay();
   openSongsMenu();
+  syncTelegramBackButton();
   state.rafId = requestAnimationFrame(gameLoop);
 
   // Auto-load songs bundled in builtin_songs.json (e.g. on GitHub Pages)
